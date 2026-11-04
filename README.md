@@ -934,10 +934,10 @@ semver releases, verify, and freeze. If you do not need flake evaluation,
 per-file declarations, or patches, npins is the more mature choice and pnix is
 likely overkill.
 
-**nixtamal** — the only other tool that applies patches (`fetchpatch2` /
-`applyPatches`), and the reference for two features still on pnix's roadmap: 
-mirrors with failover, and freshness commands. Its patches are stored in a flat manifest 
-with no PR tracking, which is the one gap pnix set out to fill.
+**[nixtamal](https://nixtamal.toast.al/)** was the pinning tool which brought
+patches to my attention. It's the reference for two features still on pnix's
+roadmap: mirrors with failover, and freshness commands. The Rust rewrite also
+aims to move closer to nixtamal's patch model.
 
 **flake-file** — per-file input declarations, rendered into a generated
 `flake.nix` (or npins, unflake, tack). The same instinct as pnix about *where*
