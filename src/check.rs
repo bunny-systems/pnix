@@ -1,5 +1,5 @@
 use crate::declaration::Declaration;
-use crate::pin::Pick;
+use crate::pin::{FlakeOptions, Git, Pick, Pin, SourceType};
 
 fn check_pick(declaration: &Declaration, problems: &mut Vec<String>) -> Option<Pick> {
     match (
@@ -20,8 +20,53 @@ fn check_pick(declaration: &Declaration, problems: &mut Vec<String>) -> Option<P
     }
 }
 
+fn check_source_type(declaration: &Declaration, problems: &mut Vec<String>) -> Option<SourceType> {
+    let pick = check_pick(declaration, problems);
+    let Some(source) = &declaration.source else {
+        problems.push("`source` is missing".to_owned());
+        return None;
+    };
+
+    match declaration.r#type.as_deref() {
+        None | Some("git") => Some(SourceType::Git(Git {
+            source: source.to_string(),
+            pick: pick?,
+            submodules: declaration.submodules.unwrap_or_default(),
+        })),
+        Some(_) => todo!("other types"),
+    }
+}
+
+fn check_pin(name: &str, declaration: &Declaration) -> Result<Pin, Vec<String>> {
+    let mut problems: Vec<String> = Vec::new();
+
+    let source_type = check_source_type(declaration, &mut problems);
+
+    match source_type {
+        Some(source_type) if problems.is_empty() => Ok(Pin {
+            name: name.to_owned(),
+            groups: declaration.groups.clone().unwrap_or_default(),
+            source_type,
+            frozen: declaration.frozen.unwrap_or_default(),
+            patches: match &declaration.patches {
+                None => Vec::new(),
+                Some(_) => todo!("check patches"),
+            },
+            flake_options: FlakeOptions {
+                flake: declaration.flake,
+                dir: declaration.dir.clone(),
+                follows: declaration.follows.clone().unwrap_or_default(),
+                exclude_follows: declaration.exclude_follows.clone().unwrap_or_default(),
+            },
+        }),
+        _ => Err(problems),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     fn pick(declaration: &str) -> (Option<Pick>, Vec<String>) {
@@ -68,6 +113,62 @@ mod tests {
                 None,
                 vec!["use only one of `branch`, `commit`, `tag` and `version`".to_owned()]
             )
+        );
+    }
+
+    #[test]
+    fn a_git_declaration_becomes_a_pin() {
+        let declaration = serde_json::from_str(
+            r#"{
+                "source": "https://github.com/hyprwm/Hyprland",
+                "branch": "main",
+                "submodules": true,
+                "groups": ["desktop"],
+                "follows": { "nixpkgs": "nixpkgs" }
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            check_pin("hyprland", &declaration),
+            Ok(Pin {
+                name: "hyprland".to_owned(),
+                groups: vec!["desktop".to_owned()],
+                source_type: SourceType::Git(Git {
+                    source: "https://github.com/hyprwm/Hyprland".to_owned(),
+                    pick: Pick::Branch("main".to_owned()),
+                    submodules: true,
+                }),
+                frozen: false,
+                patches: vec![],
+                flake_options: FlakeOptions {
+                    flake: None,
+                    dir: None,
+                    follows: BTreeMap::from([("nixpkgs".to_owned(), "nixpkgs".to_owned())]),
+                    exclude_follows: vec![],
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_missing_source_is_a_problem() {
+        let declaration = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            check_pin("foot", &declaration),
+            Err(vec!["`source` is missing".to_owned()])
+        );
+    }
+
+    #[test]
+    fn every_problem_is_listed() {
+        let declaration = serde_json::from_str(r#"{ "branch": "main", "tag": "v1.2.3" }"#).unwrap();
+        assert_eq!(
+            check_pin("foot", &declaration),
+            Err(vec![
+                "use only one of `branch`, `commit`, `tag` and `version`".to_owned(),
+                "`source` is missing".to_owned(),
+            ])
         );
     }
 }
