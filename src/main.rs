@@ -1,9 +1,8 @@
 #![expect(dead_code)]
 
-mod check;
 mod declaration;
-mod git;
 mod pin;
+mod source_type;
 mod version;
 
 fn main() {

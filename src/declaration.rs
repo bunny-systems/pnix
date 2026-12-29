@@ -28,3 +28,19 @@ pub(crate) struct Declaration {
     #[serde(flatten)]
     pub(crate) unknown: BTreeMap<String, Value>,
 }
+
+pub(crate) fn check_unknown_fields(declaration: &Declaration, problems: &mut Vec<String>) {
+    for field in declaration.unknown.keys() {
+        match field.as_str() {
+            "ref" => problems.push("unknown field `ref`, use `branch` or `tag`".to_owned()),
+            "rev" => problems.push("unknown field `rev`, use `commit`".to_owned()),
+            "release" => problems.push("unknown field `release`, use `version`".to_owned()),
+            "url" => problems.push("unknown field `url`, use `source`".to_owned()),
+            "path" => problems.push("unknown field `path`, use `source`".to_owned()),
+            "channel" => problems.push("unknown field `channel`, use `source`".to_owned()),
+            "excludeFollow" => problems
+                .push("unknown field `excludeFollow`, did you mean `excludeFollows`?".to_owned()),
+            _ => problems.push(format!("unknown field `{field}`")),
+        }
+    }
+}

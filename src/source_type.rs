@@ -1,0 +1,176 @@
+pub(crate) mod archive;
+pub(crate) mod file;
+pub(crate) mod git;
+pub(crate) mod path;
+
+use crate::declaration::Declaration;
+use archive::Archive;
+use file::File;
+use git::Git;
+use path::Path;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum SourceType {
+    Git(Git),
+    Archive(Archive),
+    File(File),
+    Path(Path),
+}
+
+const KNOWN_TYPES: [TypeEntry; 4] = [
+    entry::<Git>(),
+    entry::<Archive>(),
+    entry::<File>(),
+    entry::<Path>(),
+];
+
+trait KnownType {
+    const NAME: &'static str;
+
+    fn infer(source: &str) -> bool;
+
+    fn check(
+        source: &str,
+        declaration: &Declaration,
+        problems: &mut Vec<String>,
+    ) -> Option<SourceType>;
+}
+
+struct TypeEntry {
+    name: &'static str,
+    infer: fn(&str) -> bool,
+    check: fn(&str, &Declaration, &mut Vec<String>) -> Option<SourceType>,
+}
+
+const fn entry<T: KnownType>() -> TypeEntry {
+    TypeEntry {
+        name: T::NAME,
+        infer: T::infer,
+        check: T::check,
+    }
+}
+
+impl SourceType {
+    pub(crate) fn check(
+        declaration: &Declaration,
+        problems: &mut Vec<String>,
+    ) -> Option<SourceType> {
+        let Some(source) = &declaration.source else {
+            problems.push("`source` is missing".to_owned());
+            return None;
+        };
+
+        let known_type = match &declaration.r#type {
+            Some(name) => KNOWN_TYPES.iter().find(|known| known.name == name),
+            None => KNOWN_TYPES.iter().find(|known| (known.infer)(source)),
+        };
+
+        match known_type {
+            Some(known) => (known.check)(source, declaration, problems),
+            None => {
+                problems.push(unknown_type(declaration));
+                None
+            }
+        }
+    }
+}
+
+fn unknown_type(declaration: &Declaration) -> String {
+    let names = KNOWN_TYPES
+        .map(|known| format!("`{}`", known.name))
+        .join(", ");
+    match &declaration.r#type {
+        Some(name) => format!("`{name}` is not a type, use one of {names}"),
+        None => format!("cannot tell what `source` is, set `type` to one of {names}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::git::Pick;
+    use super::*;
+
+    fn source_type(declaration: &str) -> (Option<SourceType>, Vec<String>) {
+        let declaration = serde_json::from_str(declaration).unwrap();
+        let mut problems = Vec::new();
+        let source_type = SourceType::check(&declaration, &mut problems);
+        (source_type, problems)
+    }
+
+    #[test]
+    fn the_type_is_inferred() {
+        let archive = "https://example.org/niri.tar.gz";
+        assert_eq!(
+            source_type(&format!(r#"{{ "source": "{archive}" }}"#)),
+            (
+                Some(SourceType::Archive(Archive {
+                    source: archive.to_owned(),
+                    version: None,
+                })),
+                vec![]
+            )
+        );
+        assert_eq!(
+            source_type(r#"{ "source": "/home/nimeses/niri" }"#),
+            (
+                Some(SourceType::Path(Path {
+                    source: PathBuf::from("/home/nimeses/niri"),
+                })),
+                vec![]
+            )
+        );
+    }
+
+    #[test]
+    fn a_declared_type_wins_over_the_inferred_one() {
+        let archive = "https://example.org/niri.tar.gz";
+        assert_eq!(
+            source_type(&format!(r#"{{ "source": "{archive}", "type": "file" }}"#)),
+            (
+                Some(SourceType::File(File {
+                    source: archive.to_owned(),
+                    version: None,
+                })),
+                vec![]
+            )
+        );
+        assert_eq!(
+            source_type(r#"{ "source": "/home/nimeses/niri", "type": "git" }"#),
+            (
+                Some(SourceType::Git(Git {
+                    source: "/home/nimeses/niri".to_owned(),
+                    pick: Pick::DefaultBranch,
+                    submodules: false,
+                })),
+                vec![]
+            )
+        );
+    }
+
+    #[test]
+    fn an_unknown_type_is_a_problem() {
+        assert_eq!(
+            source_type(r#"{ "source": "https://example.org/niri", "type": "gti" }"#),
+            (
+                None,
+                vec!["`gti` is not a type, use one of `git`, `archive`, `file`, `path`".to_owned()]
+            )
+        );
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_inferred_is_a_problem() {
+        assert_eq!(
+            source_type(r#"{ "source": "https://example.org/niri" }"#),
+            (
+                None,
+                vec![
+                    "cannot tell what `source` is, set `type` to one of `git`, `archive`, `file`, `path`"
+                        .to_owned()
+                ]
+            )
+        );
+    }
+}

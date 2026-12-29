@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::version::VersionPick;
+use crate::declaration::{Declaration, check_unknown_fields};
+use crate::source_type::SourceType;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Pin {
@@ -13,39 +14,34 @@ pub(crate) struct Pin {
     pub(crate) flake_options: FlakeOptions,
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum SourceType {
-    Git(Git),
-    Archive(Archive),
-    File(File),
-    Path(PathBuf),
-}
+impl Pin {
+    pub(crate) fn check(name: &str, declaration: &Declaration) -> Result<Pin, Vec<String>> {
+        let mut problems: Vec<String> = Vec::new();
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct Git {
-    pub(crate) source: String,
-    pub(crate) pick: Pick,
-    pub(crate) submodules: bool,
-}
+        check_unknown_fields(declaration, &mut problems);
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct Archive {
-    pub(crate) source: String,
-    pub(crate) version: Option<VersionPick>,
-}
+        let source_type = SourceType::check(declaration, &mut problems);
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct File {
-    pub(crate) source: String,
-    pub(crate) version: Option<VersionPick>,
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Pick {
-    DefaultBranch,
-    Branch(String),
-    Commit(String),
-    Tag(String),
+        match source_type {
+            Some(source_type) if problems.is_empty() => Ok(Pin {
+                name: name.to_owned(),
+                groups: declaration.groups.clone().unwrap_or_default(),
+                source_type,
+                frozen: declaration.frozen.unwrap_or_default(),
+                patches: match &declaration.patches {
+                    None => Vec::new(),
+                    Some(_) => todo!("check patches"),
+                },
+                flake_options: FlakeOptions {
+                    flake: declaration.flake,
+                    dir: declaration.dir.clone(),
+                    follows: declaration.follows.clone().unwrap_or_default(),
+                    exclude_follows: declaration.exclude_follows.clone().unwrap_or_default(),
+                },
+            }),
+            _ => Err(problems),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -60,4 +56,110 @@ pub(crate) struct FlakeOptions {
     pub(crate) dir: Option<String>,
     pub(crate) follows: BTreeMap<String, String>,
     pub(crate) exclude_follows: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source_type::git::{Git, Pick};
+
+    #[test]
+    fn a_git_declaration_becomes_a_pin() {
+        let declaration = serde_json::from_str(
+            r#"{
+                "source": "https://github.com/hyprwm/Hyprland",
+                "branch": "main",
+                "submodules": true,
+                "groups": ["desktop"],
+                "follows": { "nixpkgs": "nixpkgs" }
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            Pin::check("hyprland", &declaration),
+            Ok(Pin {
+                name: "hyprland".to_owned(),
+                groups: vec!["desktop".to_owned()],
+                source_type: SourceType::Git(Git {
+                    source: "https://github.com/hyprwm/Hyprland".to_owned(),
+                    pick: Pick::Branch("main".to_owned()),
+                    submodules: true,
+                }),
+                frozen: false,
+                patches: vec![],
+                flake_options: FlakeOptions {
+                    flake: None,
+                    dir: None,
+                    follows: BTreeMap::from([("nixpkgs".to_owned(), "nixpkgs".to_owned())]),
+                    exclude_follows: vec![],
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_missing_source_is_a_problem() {
+        let declaration = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            Pin::check("foot", &declaration),
+            Err(vec!["`source` is missing".to_owned()])
+        );
+    }
+
+    #[test]
+    fn every_problem_is_listed() {
+        let declaration = serde_json::from_str(r#"{ "ref": "main" }"#).unwrap();
+        assert_eq!(
+            Pin::check("foot", &declaration),
+            Err(vec![
+                "unknown field `ref`, use `branch` or `tag`".to_owned(),
+                "`source` is missing".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn unknown_fields_are_a_problem() {
+        let declaration = serde_json::from_str(
+            r#"{
+                "source": "https://github.com/hyprwm/Hyprland",
+                "submodule": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Pin::check("hyprland", &declaration),
+            Err(vec!["unknown field `submodule`".to_owned()])
+        );
+    }
+
+    #[test]
+    fn old_field_names_point_to_the_new_ones() {
+        let declaration = serde_json::from_str(
+            r#"{
+                "source": "https://github.com/hyprwm/Hyprland",
+                "channel": "nixos-unstable",
+                "excludeFollow": [],
+                "path": "./hyprland",
+                "ref": "main",
+                "release": "^1.2",
+                "rev": "5c2a91f",
+                "url": "https://github.com/hyprwm/Hyprland"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Pin::check("hyprland", &declaration),
+            Err(vec![
+                "unknown field `channel`, use `source`".to_owned(),
+                "unknown field `excludeFollow`, did you mean `excludeFollows`?".to_owned(),
+                "unknown field `path`, use `source`".to_owned(),
+                "unknown field `ref`, use `branch` or `tag`".to_owned(),
+                "unknown field `release`, use `version`".to_owned(),
+                "unknown field `rev`, use `commit`".to_owned(),
+                "unknown field `url`, use `source`".to_owned(),
+            ])
+        );
+    }
 }
