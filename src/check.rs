@@ -37,8 +37,26 @@ fn check_source_type(declaration: &Declaration, problems: &mut Vec<String>) -> O
     }
 }
 
+fn check_unknown_fields(declaration: &Declaration, problems: &mut Vec<String>) {
+    for field in declaration.unknown.keys() {
+        match field.as_str() {
+            "ref" => problems.push("unknown field `ref`, use `branch` or `tag`".to_owned()),
+            "rev" => problems.push("unknown field `rev`, use `commit`".to_owned()),
+            "release" => problems.push("unknown field `release`, use `version`".to_owned()),
+            "url" => problems.push("unknown field `url`, use `source`".to_owned()),
+            "path" => problems.push("unknown field `path`, use `source`".to_owned()),
+            "channel" => problems.push("unknown field `channel`, use `source`".to_owned()),
+            "excludeFollow" => problems
+                .push("unknown field `excludeFollow`, did you mean `excludeFollows`?".to_owned()),
+            _ => problems.push(format!("unknown field `{field}`")),
+        }
+    }
+}
+
 fn check_pin(name: &str, declaration: &Declaration) -> Result<Pin, Vec<String>> {
     let mut problems: Vec<String> = Vec::new();
+
+    check_unknown_fields(declaration, &mut problems);
 
     let source_type = check_source_type(declaration, &mut problems);
 
@@ -168,6 +186,50 @@ mod tests {
             Err(vec![
                 "use only one of `branch`, `commit`, `tag` and `version`".to_owned(),
                 "`source` is missing".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn unknown_fields_are_a_problem() {
+        let declaration = serde_json::from_str(
+            r#"{
+                "source": "https://github.com/hyprwm/Hyprland",
+                "submodule": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            check_pin("hyprland", &declaration),
+            Err(vec!["unknown field `submodule`".to_owned()])
+        );
+    }
+
+    #[test]
+    fn old_field_names_point_to_the_new_ones() {
+        let declaration = serde_json::from_str(
+            r#"{
+                "source": "https://github.com/hyprwm/Hyprland",
+                "channel": "nixos-unstable",
+                "excludeFollow": [],
+                "path": "./hyprland",
+                "ref": "main",
+                "release": "^1.2",
+                "rev": "5c2a91f",
+                "url": "https://github.com/hyprwm/Hyprland"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            check_pin("hyprland", &declaration),
+            Err(vec![
+                "unknown field `channel`, use `source`".to_owned(),
+                "unknown field `excludeFollow`, did you mean `excludeFollows`?".to_owned(),
+                "unknown field `path`, use `source`".to_owned(),
+                "unknown field `ref`, use `branch` or `tag`".to_owned(),
+                "unknown field `release`, use `version`".to_owned(),
+                "unknown field `rev`, use `commit`".to_owned(),
+                "unknown field `url`, use `source`".to_owned(),
             ])
         );
     }
