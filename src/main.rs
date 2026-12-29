@@ -2,6 +2,7 @@
 
 mod check;
 mod declaration;
+mod git;
 mod pin;
 mod version;
 

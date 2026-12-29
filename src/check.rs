@@ -1,57 +1,6 @@
 use crate::declaration::Declaration;
+use crate::git::is_full_commit;
 use crate::pin::{FlakeOptions, Git, Pick, Pin, SourceType};
-
-fn check_pick(declaration: &Declaration, problems: &mut Vec<String>) -> Option<Pick> {
-    match (
-        &declaration.branch,
-        &declaration.commit,
-        &declaration.tag,
-        &declaration.version,
-    ) {
-        (None, None, None, None) => Some(Pick::DefaultBranch),
-        (Some(branch), None, None, None) => Some(Pick::Branch(branch.to_string())),
-        (None, Some(commit), None, None) => Some(Pick::Commit(commit.to_string())),
-        (None, None, Some(tag), None) => Some(Pick::Tag(tag.to_string())),
-        (None, None, None, Some(_)) => todo!("needs `Range`"),
-        _ => {
-            problems.push("use only one of `branch`, `commit`, `tag` and `version`".to_owned());
-            None
-        }
-    }
-}
-
-fn check_source_type(declaration: &Declaration, problems: &mut Vec<String>) -> Option<SourceType> {
-    let pick = check_pick(declaration, problems);
-    let Some(source) = &declaration.source else {
-        problems.push("`source` is missing".to_owned());
-        return None;
-    };
-
-    match declaration.r#type.as_deref() {
-        None | Some("git") => Some(SourceType::Git(Git {
-            source: source.to_string(),
-            pick: pick?,
-            submodules: declaration.submodules.unwrap_or_default(),
-        })),
-        Some(_) => todo!("other types"),
-    }
-}
-
-fn check_unknown_fields(declaration: &Declaration, problems: &mut Vec<String>) {
-    for field in declaration.unknown.keys() {
-        match field.as_str() {
-            "ref" => problems.push("unknown field `ref`, use `branch` or `tag`".to_owned()),
-            "rev" => problems.push("unknown field `rev`, use `commit`".to_owned()),
-            "release" => problems.push("unknown field `release`, use `version`".to_owned()),
-            "url" => problems.push("unknown field `url`, use `source`".to_owned()),
-            "path" => problems.push("unknown field `path`, use `source`".to_owned()),
-            "channel" => problems.push("unknown field `channel`, use `source`".to_owned()),
-            "excludeFollow" => problems
-                .push("unknown field `excludeFollow`, did you mean `excludeFollows`?".to_owned()),
-            _ => problems.push(format!("unknown field `{field}`")),
-        }
-    }
-}
 
 fn check_pin(name: &str, declaration: &Declaration) -> Result<Pin, Vec<String>> {
     let mut problems: Vec<String> = Vec::new();
@@ -78,6 +27,69 @@ fn check_pin(name: &str, declaration: &Declaration) -> Result<Pin, Vec<String>> 
             },
         }),
         _ => Err(problems),
+    }
+}
+
+fn check_unknown_fields(declaration: &Declaration, problems: &mut Vec<String>) {
+    for field in declaration.unknown.keys() {
+        match field.as_str() {
+            "ref" => problems.push("unknown field `ref`, use `branch` or `tag`".to_owned()),
+            "rev" => problems.push("unknown field `rev`, use `commit`".to_owned()),
+            "release" => problems.push("unknown field `release`, use `version`".to_owned()),
+            "url" => problems.push("unknown field `url`, use `source`".to_owned()),
+            "path" => problems.push("unknown field `path`, use `source`".to_owned()),
+            "channel" => problems.push("unknown field `channel`, use `source`".to_owned()),
+            "excludeFollow" => problems
+                .push("unknown field `excludeFollow`, did you mean `excludeFollows`?".to_owned()),
+            _ => problems.push(format!("unknown field `{field}`")),
+        }
+    }
+}
+
+fn check_source_type(declaration: &Declaration, problems: &mut Vec<String>) -> Option<SourceType> {
+    let pick = check_pick(declaration, problems);
+    let Some(source) = &declaration.source else {
+        problems.push("`source` is missing".to_owned());
+        return None;
+    };
+
+    match declaration.r#type.as_deref() {
+        None | Some("git") => Some(SourceType::Git(Git {
+            source: source.to_string(),
+            pick: pick?,
+            submodules: declaration.submodules.unwrap_or_default(),
+        })),
+        Some(_) => todo!("other types"),
+    }
+}
+
+fn check_pick(declaration: &Declaration, problems: &mut Vec<String>) -> Option<Pick> {
+    match (
+        &declaration.branch,
+        &declaration.commit,
+        &declaration.tag,
+        &declaration.version,
+    ) {
+        (None, None, None, None) => Some(Pick::DefaultBranch),
+        (Some(branch), None, None, None) => Some(Pick::Branch(branch.to_string())),
+        (None, Some(commit), None, None) => check_commit(commit, problems),
+        (None, None, Some(tag), None) => Some(Pick::Tag(tag.to_string())),
+        (None, None, None, Some(_)) => todo!("needs `Range`"),
+        _ => {
+            problems.push("use only one of `branch`, `commit`, `tag` and `version`".to_owned());
+            None
+        }
+    }
+}
+
+fn check_commit(commit: &str, problems: &mut Vec<String>) -> Option<Pick> {
+    if is_full_commit(commit) {
+        Some(Pick::Commit(commit.to_string()))
+    } else {
+        problems.push(format!(
+            "`{commit}` is not a full commit, use all 40 characters"
+        ));
+        None
     }
 }
 
@@ -113,6 +125,17 @@ mod tests {
         assert_eq!(
             pick(r#"{ "tag": "v1.2.3" }"#),
             (Some(Pick::Tag("v1.2.3".to_owned())), vec![])
+        );
+    }
+
+    #[test]
+    fn a_short_commit_is_a_problem() {
+        assert_eq!(
+            pick(r#"{ "commit": "5c2a91f" }"#),
+            (
+                None,
+                vec!["`5c2a91f` is not a full commit, use all 40 characters".to_owned()]
+            )
         );
     }
 
