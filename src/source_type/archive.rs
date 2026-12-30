@@ -14,6 +14,16 @@ pub(crate) struct Archive {
 
 impl KnownType for Archive {
     const NAME: &'static str = "archive";
+    const FIELDS: &'static [&'static str] = &[
+        "version",
+        "prerelease",
+        "frozen",
+        "flake",
+        "dir",
+        "follows",
+        "excludeFollows",
+        "patches",
+    ];
 
     fn infer(source: &str) -> bool {
         is_web_url(source) && ends_with_any(source, &ENDINGS)

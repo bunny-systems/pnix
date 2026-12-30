@@ -26,6 +26,7 @@ const KNOWN_TYPES: [TypeEntry; 4] = [
 
 trait KnownType {
     const NAME: &'static str;
+    const FIELDS: &'static [&'static str];
 
     fn infer(source: &str) -> bool;
 
@@ -38,6 +39,7 @@ trait KnownType {
 
 struct TypeEntry {
     name: &'static str,
+    fields: &'static [&'static str],
     infer: fn(&str) -> bool,
     check: fn(&str, &Declaration, &mut Vec<String>) -> Option<SourceType>,
 }
@@ -45,6 +47,7 @@ struct TypeEntry {
 const fn entry<T: KnownType>() -> TypeEntry {
     TypeEntry {
         name: T::NAME,
+        fields: T::FIELDS,
         infer: T::infer,
         check: T::check,
     }
@@ -66,11 +69,25 @@ impl SourceType {
         };
 
         match known_type {
-            Some(known) => (known.check)(source, declaration, problems),
+            Some(known) => {
+                check_fields(known, declaration, problems);
+                (known.check)(source, declaration, problems)
+            }
             None => {
                 problems.push(unknown_type(declaration));
                 None
             }
+        }
+    }
+}
+
+fn check_fields(known: &TypeEntry, declaration: &Declaration, problems: &mut Vec<String>) {
+    for field in declaration.declared_fields() {
+        if !known.fields.contains(&field) {
+            problems.push(format!(
+                "`{field}` does not work with type `{}`",
+                known.name
+            ));
         }
     }
 }
@@ -109,6 +126,38 @@ mod tests {
         let mut problems = Vec::new();
         let source_type = SourceType::check(&declaration, &mut problems);
         (source_type, problems)
+    }
+
+    #[test]
+    fn git_allows_every_field() {
+        let declaration: Declaration = serde_json::from_str(
+            r#"{
+                "branch": "main",
+                "commit": "5c2a91f",
+                "tag": "v1.2.3",
+                "version": "^1.2",
+                "prerelease": true,
+                "frozen": true,
+                "submodules": true,
+                "flake": true,
+                "dir": "nix",
+                "follows": {},
+                "excludeFollows": [],
+                "patches": []
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(declaration.unknown, Default::default());
+        assert_eq!(declaration.declared_fields(), Git::FIELDS);
+    }
+
+    #[test]
+    fn every_type_only_names_real_fields() {
+        for known in KNOWN_TYPES {
+            for field in known.fields {
+                assert!(Git::FIELDS.contains(field), "{}: {field}", known.name);
+            }
+        }
     }
 
     #[test]

@@ -29,6 +29,29 @@ pub(crate) struct Declaration {
     pub(crate) unknown: BTreeMap<String, Value>,
 }
 
+impl Declaration {
+    pub(crate) fn declared_fields(&self) -> Vec<&'static str> {
+        [
+            ("branch", self.branch.is_some()),
+            ("commit", self.commit.is_some()),
+            ("tag", self.tag.is_some()),
+            ("version", self.version.is_some()),
+            ("prerelease", self.prerelease.is_some()),
+            ("frozen", self.frozen.is_some()),
+            ("submodules", self.submodules.is_some()),
+            ("flake", self.flake.is_some()),
+            ("dir", self.dir.is_some()),
+            ("follows", self.follows.is_some()),
+            ("excludeFollows", self.exclude_follows.is_some()),
+            ("patches", self.patches.is_some()),
+        ]
+        .into_iter()
+        .filter(|(_, is_set)| *is_set)
+        .map(|(name, _)| name)
+        .collect()
+    }
+}
+
 pub(crate) fn check_unknown_fields(declaration: &Declaration, problems: &mut Vec<String>) {
     for field in declaration.unknown.keys() {
         match field.as_str() {

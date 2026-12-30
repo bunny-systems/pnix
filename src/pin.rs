@@ -120,6 +120,35 @@ mod tests {
     }
 
     #[test]
+    fn fields_the_type_cannot_use_are_a_problem() {
+        let problems = |declaration| {
+            Pin::check("foot", &serde_json::from_str(declaration).unwrap()).unwrap_err()
+        };
+        assert_eq!(
+            problems(r#"{ "source": "https://example.org/foot.tar.gz", "submodules": true }"#),
+            vec!["`submodules` does not work with type `archive`"]
+        );
+        assert_eq!(
+            problems(r#"{ "source": "/home/nimeses/foot", "patches": ["./fix.patch"] }"#),
+            vec!["`patches` does not work with type `path`"]
+        );
+        assert_eq!(
+            problems(
+                r#"{
+                    "source": "https://example.org/foot.ini",
+                    "type": "file",
+                    "branch": "main",
+                    "submodules": true
+                }"#
+            ),
+            vec![
+                "`branch` does not work with type `file`",
+                "`submodules` does not work with type `file`",
+            ]
+        );
+    }
+
+    #[test]
     fn unknown_fields_are_a_problem() {
         let declaration = serde_json::from_str(
             r#"{

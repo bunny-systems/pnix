@@ -10,6 +10,7 @@ pub(crate) struct Path {
 
 impl KnownType for Path {
     const NAME: &'static str = "path";
+    const FIELDS: &'static [&'static str] = &["flake", "dir", "follows", "excludeFollows"];
 
     fn infer(source: &str) -> bool {
         starts_with_any(source, &["/", "./", "../"])

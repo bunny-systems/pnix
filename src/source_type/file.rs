@@ -10,6 +10,7 @@ pub(crate) struct File {
 
 impl KnownType for File {
     const NAME: &'static str = "file";
+    const FIELDS: &'static [&'static str] = &["version", "prerelease", "frozen"];
 
     fn infer(_source: &str) -> bool {
         false

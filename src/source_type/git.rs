@@ -18,6 +18,20 @@ pub(crate) enum Pick {
 
 impl KnownType for Git {
     const NAME: &'static str = "git";
+    const FIELDS: &'static [&'static str] = &[
+        "branch",
+        "commit",
+        "tag",
+        "version",
+        "prerelease",
+        "frozen",
+        "submodules",
+        "flake",
+        "dir",
+        "follows",
+        "excludeFollows",
+        "patches",
+    ];
 
     fn infer(source: &str) -> bool {
         starts_with_any(source, &["ssh://", "git@"])
