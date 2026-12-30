@@ -145,8 +145,12 @@ fn check_url_version(
     }
 }
 
-fn is_web_url(source: &str) -> bool {
+pub(crate) fn is_web_url(source: &str) -> bool {
     source.starts_with("https://") || source.starts_with("http://")
+}
+
+pub(crate) fn is_local_path(source: &str) -> bool {
+    starts_with_any(source, &["/", "./", "../"])
 }
 
 fn starts_with_any(source: &str, starts: &[&str]) -> bool {

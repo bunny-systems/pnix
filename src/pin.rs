@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use crate::declaration::Declaration;
+use crate::patch::Patch;
 use crate::source_type::SourceType;
 
 #[derive(Debug, PartialEq)]
@@ -22,6 +22,12 @@ impl Pin {
         declaration.check_field_combinations(&mut problems);
 
         let source_type = SourceType::check(declaration, &mut problems);
+        let patches = declaration
+            .patches
+            .iter()
+            .flatten()
+            .filter_map(|text| Patch::check(text, &mut problems))
+            .collect();
 
         match source_type {
             Some(source_type) if problems.is_empty() => Ok(Pin {
@@ -29,10 +35,7 @@ impl Pin {
                 groups: declaration.groups.clone().unwrap_or_default(),
                 source_type,
                 frozen: declaration.frozen.unwrap_or_default(),
-                patches: match &declaration.patches {
-                    None => Vec::new(),
-                    Some(_) => todo!("check patches"),
-                },
+                patches,
                 flake_options: FlakeOptions {
                     flake: declaration.flake,
                     dir: declaration.dir.clone(),
@@ -43,12 +46,6 @@ impl Pin {
             _ => Err(problems),
         }
     }
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Patch {
-    Url(String),
-    File(PathBuf),
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,6 +69,7 @@ mod tests {
                 "branch": "main",
                 "submodules": true,
                 "groups": ["desktop"],
+                "patches": ["https://github.com/hyprwm/Hyprland/pull/12.diff", "../fix.patch"],
                 "follows": { "nixpkgs": "nixpkgs" }
             }"#,
         )
@@ -88,7 +86,10 @@ mod tests {
                     submodules: true,
                 }),
                 frozen: false,
-                patches: vec![],
+                patches: vec![
+                    Patch::Url("https://github.com/hyprwm/Hyprland/pull/12.diff".to_owned()),
+                    Patch::File("../fix.patch".into()),
+                ],
                 flake_options: FlakeOptions {
                     flake: None,
                     dir: None,
@@ -116,6 +117,24 @@ mod tests {
             Err(vec![
                 "unknown field `ref`, use `branch` or `tag`".to_owned(),
                 "`source` is missing".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn every_unreadable_patch_is_a_problem() {
+        let declaration = serde_json::from_str(
+            r#"{
+                "source": "https://github.com/hyprwm/Hyprland",
+                "patches": ["fix.patch", "./fix.patch", "pull/12"]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Pin::check("hyprland", &declaration),
+            Err(vec![
+                "`fix.patch` is not a patch, use a url or a path like `./fix.patch`".to_owned(),
+                "`pull/12` is not a patch, use a url or a path like `./fix.patch`".to_owned(),
             ])
         );
     }

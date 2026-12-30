@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{KnownType, SourceType, starts_with_any};
+use super::{KnownType, SourceType, is_local_path};
 use crate::declaration::Declaration;
 
 #[derive(Debug, PartialEq)]
@@ -13,7 +13,7 @@ impl KnownType for Path {
     const FIELDS: &'static [&'static str] = &["flake", "dir", "follows", "excludeFollows"];
 
     fn infer(source: &str) -> bool {
-        starts_with_any(source, &["/", "./", "../"])
+        is_local_path(source)
     }
 
     fn check(
