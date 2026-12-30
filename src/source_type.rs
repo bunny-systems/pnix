@@ -65,7 +65,10 @@ impl SourceType {
 
         let known_type = match &declaration.r#type {
             Some(name) => KNOWN_TYPES.iter().find(|known| known.name == name),
-            None => KNOWN_TYPES.iter().find(|known| (known.infer)(source)),
+            None => KNOWN_TYPES
+                .iter()
+                .find(|known| (known.infer)(source))
+                .or_else(|| infer_from_fields(declaration)),
         };
 
         match known_type {
@@ -89,6 +92,23 @@ fn check_fields(known: &TypeEntry, declaration: &Declaration, problems: &mut Vec
                 known.name
             ));
         }
+    }
+}
+
+fn infer_from_fields(declaration: &Declaration) -> Option<&'static TypeEntry> {
+    let possible_types: Vec<&TypeEntry> = KNOWN_TYPES
+        .iter()
+        .filter(|possible_type| {
+            declaration
+                .declared_fields()
+                .iter()
+                .all(|field| possible_type.fields.contains(field))
+        })
+        .collect();
+
+    match possible_types[..] {
+        [only] => Some(only),
+        _ => None,
     }
 }
 
@@ -181,6 +201,40 @@ mod tests {
                 })),
                 vec![]
             )
+        );
+    }
+
+    #[test]
+    fn a_field_only_git_has_makes_it_git() {
+        assert_eq!(
+            source_type(r#"{ "source": "https://example.org/niri", "branch": "main" }"#),
+            (
+                Some(SourceType::Git(Git {
+                    source: "https://example.org/niri".to_owned(),
+                    pick: Pick::Branch("main".to_owned()),
+                    submodules: false,
+                })),
+                vec![]
+            )
+        );
+    }
+
+    #[test]
+    fn a_field_several_types_have_says_nothing() {
+        let (source_type, problems) =
+            source_type(r#"{ "source": "https://example.org/niri", "frozen": true }"#);
+        assert_eq!(source_type, None);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("cannot tell what `source` is"));
+    }
+
+    #[test]
+    fn the_url_comes_before_the_fields() {
+        let (_, problems) =
+            source_type(r#"{ "source": "https://example.org/niri.tar.gz", "branch": "main" }"#);
+        assert_eq!(
+            problems,
+            vec!["`branch` does not work with type `archive`".to_owned()]
         );
     }
 
