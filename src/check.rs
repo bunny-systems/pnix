@@ -1,15 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
+use crate::collect::Collected;
 use crate::declaration::Declaration;
 use crate::pin::Pin;
-
-#[derive(Debug, PartialEq)]
-pub(crate) struct Collected {
-    pub(crate) name: String,
-    pub(crate) file: PathBuf,
-    pub(crate) declaration: Declaration,
-}
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Problem {
@@ -44,10 +37,7 @@ pub(crate) fn check(collected: &[Collected]) -> Result<Vec<Pin>, Vec<Problem>> {
 
 fn check_name(name: &str, entries: &[&Collected], by_name: &ByName) -> Result<Pin, Problem> {
     let declaration = &entries[0].declaration;
-    let mut files: Vec<String> = entries
-        .iter()
-        .map(|entry| entry.file.display().to_string())
-        .collect();
+    let mut files: Vec<String> = entries.iter().map(|entry| entry.location()).collect();
 
     if entries
         .iter()
@@ -108,6 +98,7 @@ mod tests {
         Collected {
             name: name.to_owned(),
             file: file.into(),
+            line: None,
             declaration: serde_json::from_str(declaration).unwrap(),
         }
     }
