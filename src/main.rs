@@ -2,6 +2,7 @@
 
 mod check;
 mod declaration;
+mod discover;
 mod patch;
 mod pin;
 mod source_type;
