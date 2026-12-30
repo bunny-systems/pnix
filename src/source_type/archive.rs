@@ -1,4 +1,4 @@
-use super::{KnownType, SourceType};
+use super::{KnownType, SourceType, ends_with_any, is_web_url};
 use crate::declaration::Declaration;
 use crate::version::VersionPick;
 
@@ -16,8 +16,7 @@ impl KnownType for Archive {
     const NAME: &'static str = "archive";
 
     fn infer(source: &str) -> bool {
-        let is_url = source.starts_with("https://") || source.starts_with("http://");
-        is_url && ENDINGS.iter().any(|ending| source.ends_with(ending))
+        is_web_url(source) && ends_with_any(source, &ENDINGS)
     }
 
     fn check(

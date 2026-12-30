@@ -1,4 +1,4 @@
-use super::{KnownType, SourceType};
+use super::{KnownType, SourceType, ends_with_any, is_web_url, starts_with_any};
 use crate::declaration::Declaration;
 
 #[derive(Debug, PartialEq)]
@@ -20,7 +20,9 @@ impl KnownType for Git {
     const NAME: &'static str = "git";
 
     fn infer(source: &str) -> bool {
-        source.starts_with("ssh://") || source.starts_with("git@") || is_github_repo(source)
+        starts_with_any(source, &["ssh://", "git@"])
+            || (is_web_url(source) && ends_with_any(source, &[".git"]))
+            || is_repo_on_known_host(source)
     }
 
     fn check(
@@ -70,10 +72,16 @@ fn is_full_commit(commit: &str) -> bool {
     matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn is_github_repo(source: &str) -> bool {
-    source
-        .strip_prefix("https://github.com/")
-        .is_some_and(|repo| repo.trim_end_matches('/').split('/').count() == 2)
+const HOSTS: [&str; 4] = ["github.com", "gitlab.com", "codeberg.org", "git.sr.ht"];
+
+fn is_repo_on_known_host(source: &str) -> bool {
+    let Some((host, path)) = source
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    HOSTS.contains(&host) && path.trim_end_matches('/').split('/').count() == 2
 }
 
 #[cfg(test)]
@@ -153,16 +161,32 @@ mod tests {
     }
 
     #[test]
-    fn ssh_urls_and_github_repos_are_git() {
+    fn ssh_urls_are_git() {
         assert!(Git::infer("ssh://git@example.org/niri"));
         assert!(Git::infer("git@example.org:niri"));
+    }
+
+    #[test]
+    fn repos_on_known_hosts_are_git() {
         assert!(Git::infer("https://github.com/NixOS/nixpkgs"));
         assert!(Git::infer("https://github.com/NixOS/nixpkgs/"));
+        assert!(Git::infer("https://gitlab.com/gitlab-org/cli"));
+        assert!(Git::infer("https://codeberg.org/dwl/dwl"));
+        assert!(Git::infer("https://git.sr.ht/~sircmpwn/scdoc"));
+    }
+
+    #[test]
+    fn urls_ending_in_git_are_git_on_any_host() {
+        assert!(Git::infer("https://example.org/group/niri.git"));
+        assert!(!Git::infer("/home/nimeses/niri.git"));
     }
 
     #[test]
     fn other_urls_are_not_git() {
         assert!(!Git::infer("https://github.com/NixOS/nixpkgs/pull/12.diff"));
+        assert!(!Git::infer(
+            "https://github.com/NixOS/nixpkgs/archive/refs/heads/master.tar.gz"
+        ));
         assert!(!Git::infer("https://example.org/niri"));
         assert!(!Git::infer("/home/nimeses/niri"));
     }

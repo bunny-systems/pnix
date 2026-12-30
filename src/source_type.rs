@@ -85,6 +85,18 @@ fn unknown_type(declaration: &Declaration) -> String {
     }
 }
 
+fn is_web_url(source: &str) -> bool {
+    source.starts_with("https://") || source.starts_with("http://")
+}
+
+fn starts_with_any(source: &str, starts: &[&str]) -> bool {
+    starts.iter().any(|start| source.starts_with(start))
+}
+
+fn ends_with_any(source: &str, endings: &[&str]) -> bool {
+    endings.iter().any(|ending| source.ends_with(ending))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

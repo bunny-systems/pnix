@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{KnownType, SourceType};
+use super::{KnownType, SourceType, starts_with_any};
 use crate::declaration::Declaration;
 
 #[derive(Debug, PartialEq)]
@@ -12,9 +12,7 @@ impl KnownType for Path {
     const NAME: &'static str = "path";
 
     fn infer(source: &str) -> bool {
-        ["/", "./", "../"]
-            .iter()
-            .any(|start| source.starts_with(start))
+        starts_with_any(source, &["/", "./", "../"])
     }
 
     fn check(
