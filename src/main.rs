@@ -1,5 +1,6 @@
 #![expect(dead_code)]
 
+mod check;
 mod declaration;
 mod patch;
 mod pin;
