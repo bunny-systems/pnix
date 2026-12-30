@@ -4,6 +4,29 @@ pub(crate) struct VersionPick {
     prerelease: bool,
 }
 
+impl VersionPick {
+    pub(crate) fn check(
+        range_input: &str,
+        prerelease: bool,
+        problems: &mut Vec<String>,
+    ) -> Option<VersionPick> {
+        if let Some(range) = Range::parse(range_input) {
+            return Some(VersionPick { range, prerelease });
+        }
+
+        if Version::parse(range_input).is_some() {
+            problems.push(format!(
+                "use `tag` for one exact version, or `^{range_input}` for a range"
+            ));
+        } else {
+            problems.push(format!(
+                "`{range_input}` is not a range, use one like `^1.2`"
+            ));
+        }
+        None
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Range {
     Any,
@@ -91,5 +114,47 @@ mod tests {
         for text in ["", "1.2.3", "^", "^1.x", "^1..2", "^+1", "latest"] {
             assert_eq!(Range::parse(text), None, "{text}");
         }
+    }
+
+    fn check(range: &str) -> (Option<VersionPick>, Vec<String>) {
+        let mut problems = Vec::new();
+        let version_pick = VersionPick::check(range, true, &mut problems);
+        (version_pick, problems)
+    }
+
+    #[test]
+    fn a_range_becomes_a_version_pick() {
+        assert_eq!(
+            check("^1.2"),
+            (
+                Some(VersionPick {
+                    range: Range::Caret(Version(vec![1, 2])),
+                    prerelease: true,
+                }),
+                vec![]
+            )
+        );
+    }
+
+    #[test]
+    fn a_bare_version_points_to_tag() {
+        assert_eq!(
+            check("1.2.3"),
+            (
+                None,
+                vec!["use `tag` for one exact version, or `^1.2.3` for a range".to_owned()]
+            )
+        );
+    }
+
+    #[test]
+    fn an_unreadable_range_is_a_problem() {
+        assert_eq!(
+            check("^1.x"),
+            (
+                None,
+                vec!["`^1.x` is not a range, use one like `^1.2`".to_owned()]
+            )
+        );
     }
 }

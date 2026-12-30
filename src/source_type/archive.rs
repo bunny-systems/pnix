@@ -1,4 +1,4 @@
-use super::{KnownType, SourceType, ends_with_any, is_web_url};
+use super::{KnownType, SourceType, check_url_version, ends_with_any, is_web_url};
 use crate::declaration::Declaration;
 use crate::version::VersionPick;
 
@@ -32,14 +32,11 @@ impl KnownType for Archive {
     fn check(
         source: &str,
         declaration: &Declaration,
-        _problems: &mut Vec<String>,
+        problems: &mut Vec<String>,
     ) -> Option<SourceType> {
         Some(SourceType::Archive(Archive {
             source: source.to_owned(),
-            version: match &declaration.version {
-                None => None,
-                Some(_) => todo!("needs `Range`"),
-            },
+            version: check_url_version(source, declaration, problems),
         }))
     }
 }

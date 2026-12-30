@@ -4,6 +4,7 @@ pub(crate) mod git;
 pub(crate) mod path;
 
 use crate::declaration::Declaration;
+use crate::version::VersionPick;
 use archive::Archive;
 use file::File;
 use git::Git;
@@ -119,6 +120,28 @@ fn unknown_type(declaration: &Declaration) -> String {
     match &declaration.r#type {
         Some(name) => format!("`{name}` is not a type, use one of {names}"),
         None => format!("cannot tell what `source` is, set `type` to one of {names}"),
+    }
+}
+
+fn check_url_version(
+    source: &str,
+    declaration: &Declaration,
+    problems: &mut Vec<String>,
+) -> Option<VersionPick> {
+    match (source.contains("{version}"), &declaration.version) {
+        (true, Some(range)) => {
+            let prerelease = declaration.prerelease.unwrap_or_default();
+            VersionPick::check(range, prerelease, problems)
+        }
+        (false, None) => None,
+        (false, Some(_)) => {
+            problems.push("`version` needs `{version}` in `source`".to_owned());
+            None
+        }
+        (true, None) => {
+            problems.push("`{version}` in `source` needs `version`".to_owned());
+            None
+        }
     }
 }
 
@@ -261,6 +284,36 @@ mod tests {
                 })),
                 vec![]
             )
+        );
+    }
+
+    #[test]
+    fn a_range_fills_in_the_version_of_a_url() {
+        let version_pick = VersionPick::check("^2", false, &mut Vec::new());
+        assert!(version_pick.is_some());
+        let source = "https://example.org/v{version}/foot-{version}.zip";
+        assert_eq!(
+            source_type(&format!(r#"{{ "source": "{source}", "version": "^2" }}"#)),
+            (
+                Some(SourceType::Archive(Archive {
+                    source: source.to_owned(),
+                    version: version_pick,
+                })),
+                vec![]
+            )
+        );
+    }
+
+    #[test]
+    fn version_and_its_place_in_the_url_need_each_other() {
+        let problems = |declaration| source_type(declaration).1;
+        assert_eq!(
+            problems(r#"{ "source": "https://example.org/foot.zip", "version": "^2" }"#),
+            vec!["`version` needs `{version}` in `source`"]
+        );
+        assert_eq!(
+            problems(r#"{ "source": "https://example.org/foot-{version}.ini", "type": "file" }"#),
+            vec!["`{version}` in `source` needs `version`"]
         );
     }
 

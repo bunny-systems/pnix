@@ -1,5 +1,6 @@
 use super::{KnownType, SourceType, ends_with_any, is_web_url, starts_with_any};
 use crate::declaration::Declaration;
+use crate::version::VersionPick;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Git {
@@ -14,6 +15,7 @@ pub(crate) enum Pick {
     Branch(String),
     Commit(String),
     Tag(String),
+    Version(VersionPick),
 }
 
 impl KnownType for Git {
@@ -63,7 +65,10 @@ fn check_pick(declaration: &Declaration, problems: &mut Vec<String>) -> Option<P
         (Some(branch), None, None, None) => Some(Pick::Branch(branch.to_string())),
         (None, Some(commit), None, None) => check_commit(commit, problems),
         (None, None, Some(tag), None) => Some(Pick::Tag(tag.to_string())),
-        (None, None, None, Some(_)) => todo!("needs `Range`"),
+        (None, None, None, Some(range)) => {
+            let prerelease = declaration.prerelease.unwrap_or_default();
+            VersionPick::check(range, prerelease, problems).map(Pick::Version)
+        }
         _ => {
             problems.push("use only one of `branch`, `commit`, `tag` and `version`".to_owned());
             None
@@ -142,6 +147,15 @@ mod tests {
         assert_eq!(
             pick(r#"{ "tag": "v1.2.3" }"#),
             (Some(Pick::Tag("v1.2.3".to_owned())), vec![])
+        );
+    }
+
+    #[test]
+    fn a_range_is_picked() {
+        let version_pick = VersionPick::check("^1.2", true, &mut Vec::new()).unwrap();
+        assert_eq!(
+            pick(r#"{ "version": "^1.2", "prerelease": true }"#),
+            (Some(Pick::Version(version_pick)), vec![])
         );
     }
 

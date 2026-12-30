@@ -1,4 +1,4 @@
-use super::{KnownType, SourceType};
+use super::{KnownType, SourceType, check_url_version};
 use crate::declaration::Declaration;
 use crate::version::VersionPick;
 
@@ -19,14 +19,11 @@ impl KnownType for File {
     fn check(
         source: &str,
         declaration: &Declaration,
-        _problems: &mut Vec<String>,
+        problems: &mut Vec<String>,
     ) -> Option<SourceType> {
         Some(SourceType::File(File {
             source: source.to_owned(),
-            version: match &declaration.version {
-                None => None,
-                Some(_) => todo!("needs `Range`"),
-            },
+            version: check_url_version(source, declaration, problems),
         }))
     }
 }
