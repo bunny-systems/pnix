@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::declaration::{Declaration, check_unknown_fields};
+use crate::declaration::Declaration;
 use crate::source_type::SourceType;
 
 #[derive(Debug, PartialEq)]
@@ -18,7 +18,8 @@ impl Pin {
     pub(crate) fn check(name: &str, declaration: &Declaration) -> Result<Pin, Vec<String>> {
         let mut problems: Vec<String> = Vec::new();
 
-        check_unknown_fields(declaration, &mut problems);
+        declaration.check_unknown_fields(&mut problems);
+        declaration.check_field_combinations(&mut problems);
 
         let source_type = SourceType::check(declaration, &mut problems);
 
@@ -116,6 +117,18 @@ mod tests {
                 "unknown field `ref`, use `branch` or `tag`".to_owned(),
                 "`source` is missing".to_owned(),
             ])
+        );
+    }
+
+    #[test]
+    fn prerelease_without_version_is_a_problem() {
+        let declaration = serde_json::from_str(
+            r#"{ "source": "https://github.com/hyprwm/Hyprland", "prerelease": true }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Pin::check("hyprland", &declaration),
+            Err(vec!["`prerelease` needs `version`".to_owned()])
         );
     }
 
