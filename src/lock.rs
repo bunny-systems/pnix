@@ -118,7 +118,7 @@ impl LockEntry {
     }
 }
 
-fn declaration_in(project: &Path, declaration: &Declaration) -> Declaration {
+pub(crate) fn declaration_in(project: &Path, declaration: &Declaration) -> Declaration {
     let shorten = |text: &String| path_in(project, text);
     Declaration {
         source: declaration.source.as_ref().map(shorten),

@@ -51,6 +51,31 @@ impl Declaration {
         .collect()
     }
 
+    pub(crate) fn changed_download(&self, old: &Declaration) -> Vec<&'static str> {
+        let is_set = |field: Option<bool>| field.unwrap_or_default();
+        [
+            ("source", self.source != old.source),
+            ("type", self.r#type != old.r#type),
+            ("branch", self.branch != old.branch),
+            ("commit", self.commit != old.commit),
+            ("tag", self.tag != old.tag),
+            ("version", self.version != old.version),
+            (
+                "prerelease",
+                is_set(self.prerelease) != is_set(old.prerelease),
+            ),
+            (
+                "submodules",
+                is_set(self.submodules) != is_set(old.submodules),
+            ),
+            ("patches", self.patches != old.patches),
+        ]
+        .into_iter()
+        .filter(|(_, has_changed)| *has_changed)
+        .map(|(name, _)| name)
+        .collect()
+    }
+
     pub(crate) fn check_field_combinations(&self, problems: &mut Vec<String>) {
         if self.prerelease.is_some() && self.version.is_none() {
             problems.push("`prerelease` needs `version`".to_owned());

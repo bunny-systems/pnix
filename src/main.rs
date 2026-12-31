@@ -19,6 +19,7 @@ mod source_type;
 mod test_repo;
 #[cfg(test)]
 mod test_server;
+mod update;
 mod version;
 
 fn main() {
