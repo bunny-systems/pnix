@@ -27,6 +27,17 @@ impl VersionPick {
         }
         None
     }
+
+    pub(crate) fn newest<'a, Commit>(
+        &self,
+        tags: impl Iterator<Item = (&'a str, Commit)>,
+    ) -> Option<(&'a str, Commit)> {
+        tags.filter_map(|(text, commit)| Some((TaggedVersion::parse(text)?, text, commit)))
+            .filter(|(tagged, ..)| self.prerelease || tagged.stage == Stage::Finished)
+            .filter(|(tagged, ..)| self.range.contains(&tagged.version))
+            .max_by(|(left, ..), (right, ..)| left.cmp(right))
+            .map(|(_, text, commit)| (text, commit))
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -143,38 +154,17 @@ impl Version {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct TaggedVersion {
     version: Version,
-    prerelease: Option<String>,
+    stage: Stage,
 }
 
-impl Ord for TaggedVersion {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.version
-            .cmp(&other.version)
-            .then_with(|| match (&self.prerelease, &other.prerelease) {
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(_), None) => Ordering::Less,
-                (Some(own), Some(other)) => words_and_numbers(own).cmp(&words_and_numbers(other)),
-            })
-    }
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Prerelease(Vec<WordOrNumber>),
+    Finished,
 }
-
-impl PartialOrd for TaggedVersion {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for TaggedVersion {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for TaggedVersion {}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum WordOrNumber {
@@ -207,11 +197,13 @@ impl TaggedVersion {
         let (numbers, attached) = text.split_at(end_of_numbers);
         let version = Version::parse(numbers.trim_end_matches('.'))?;
 
-        let prerelease = attached.trim_start_matches(['-', '_', '+']);
-        Some(TaggedVersion {
-            version,
-            prerelease: (!prerelease.is_empty()).then(|| prerelease.to_owned()),
-        })
+        let attached = words_and_numbers(attached);
+        let stage = if attached.is_empty() {
+            Stage::Finished
+        } else {
+            Stage::Prerelease(attached)
+        };
+        Some(TaggedVersion { version, stage })
     }
 }
 
@@ -340,17 +332,17 @@ mod tests {
 
     #[test]
     fn a_tag_is_a_version_with_an_optional_prerelease() {
-        for (text, numbers, prerelease) in [
-            ("1.2.3", vec![1, 2, 3], None),
-            ("5", vec![5], None),
-            ("1.4.0-rc1", vec![1, 4, 0], Some("rc1")),
-            ("1.4.0rc1", vec![1, 4, 0], Some("rc1")),
-            ("1.4.0-beta.4", vec![1, 4, 0], Some("beta.4")),
-            ("1.4.rc1", vec![1, 4], Some("rc1")),
+        for (text, numbers, finished) in [
+            ("1.2.3", vec![1, 2, 3], true),
+            ("5", vec![5], true),
+            ("1.4.0-rc1", vec![1, 4, 0], false),
+            ("1.4.0rc1", vec![1, 4, 0], false),
+            ("1.4.0-beta.4", vec![1, 4, 0], false),
+            ("1.4.rc1", vec![1, 4], false),
         ] {
             let tagged = TaggedVersion::parse(text).unwrap();
             assert_eq!(tagged.version.0, numbers, "{text}");
-            assert_eq!(tagged.prerelease.as_deref(), prerelease, "{text}");
+            assert_eq!(tagged.stage == Stage::Finished, finished, "{text}");
         }
     }
 
@@ -391,5 +383,38 @@ mod tests {
         let parse = |text| TaggedVersion::parse(text).unwrap();
         assert_eq!(parse("1.4.0-rc1"), parse("1.4rc.1"));
         assert_ne!(parse("1.4.0-rc1"), parse("1.4.0"));
+    }
+
+    #[test]
+    fn the_newest_version_in_the_range_is_picked() {
+        let tags = [
+            "1.2.0",
+            "1.10.0",
+            "1.9.0",
+            "1.11.0-rc1",
+            "2.0.0-rc1",
+            "0.9",
+            "latest",
+        ];
+        for (range, prerelease, newest) in [
+            ("^1.2", false, Some("1.10.0")),
+            ("^1.2", true, Some("1.11.0-rc1")),
+            ("*", false, Some("1.10.0")),
+            ("*", true, Some("2.0.0-rc1")),
+            ("<1", false, Some("0.9")),
+            (">=2", false, None),
+            ("^3", true, None),
+        ] {
+            let version_pick = VersionPick {
+                range: Range::parse(range).unwrap(),
+                prerelease,
+            };
+            let picked = version_pick.newest(tags.into_iter().map(|tag| (tag, ())));
+            assert_eq!(
+                picked.map(|(text, ())| text),
+                newest,
+                "{range} {prerelease}"
+            );
+        }
     }
 }

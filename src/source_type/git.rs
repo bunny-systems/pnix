@@ -56,33 +56,56 @@ impl KnownType for Git {
 }
 
 impl Git {
-    fn find_commit(&self) -> Result<String, String> {
-        let (filter, name, missing) = match &self.pick {
-            Pick::Commit(commit) => return Ok(commit.clone()),
+    fn find_commit(&self) -> Result<(String, Option<String>), String> {
+        let (filter, name, version, missing) = match &self.pick {
+            Pick::Commit(commit) => return Ok((commit.clone(), None)),
+            Pick::Version(version_pick) => return self.find_newest(version_pick),
             Pick::DefaultBranch => (
                 None,
                 "HEAD".to_owned(),
+                None,
                 "the repo has no default branch".to_owned(),
             ),
             Pick::Branch(branch) => (
                 Some("--branches"),
                 format!("refs/heads/{branch}"),
+                None,
                 format!("there is no branch `{branch}`"),
             ),
             Pick::Tag(tag) => (
                 Some("--tags"),
                 format!("refs/tags/{tag}"),
+                Some(without_v(tag).to_owned()),
                 format!("there is no tag `{tag}`"),
             ),
-            Pick::Version(_) => todo!("pick the highest version"),
         };
 
         let pattern = format!("{name}*");
         let mut arguments = Vec::from_iter(filter);
         arguments.extend(["--", &self.source, &pattern]);
 
-        list_refs(&arguments)?.remove(&name).ok_or(missing)
+        let commit = list_refs(&arguments)?.remove(&name).ok_or(missing)?;
+        Ok((commit, version))
     }
+
+    fn find_newest(&self, version_pick: &VersionPick) -> Result<(String, Option<String>), String> {
+        let refs = list_refs(&["--tags", "--", &self.source])?;
+        let tags = refs.iter().filter_map(|(name, commit)| {
+            let tag = name.strip_prefix("refs/tags/")?;
+            Some((without_v(tag), commit))
+        });
+
+        let (version, commit) = version_pick
+            .newest(tags)
+            .ok_or("no tag matches `version`")?;
+        Ok((commit.clone(), Some(version.to_owned())))
+    }
+}
+
+fn without_v(tag: &str) -> &str {
+    tag.strip_prefix('v')
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or(tag)
 }
 
 fn check_pick(declaration: &Declaration, problems: &mut Vec<String>) -> Option<Pick> {
@@ -251,7 +274,7 @@ mod tests {
         assert!(!Git::infer("/home/nimeses/niri"));
     }
 
-    fn find_commit(repo: &TestRepo, pick: Pick) -> Result<String, String> {
+    fn find_commit(repo: &TestRepo, pick: Pick) -> Result<(String, Option<String>), String> {
         Git {
             source: repo.url().to_owned(),
             pick,
@@ -270,17 +293,31 @@ mod tests {
         let second = repo.commit();
         assert_ne!(first, second);
 
-        for (pick, commit) in [
-            (Pick::DefaultBranch, &second),
-            (Pick::Branch("main".to_owned()), &second),
-            (Pick::Branch("old".to_owned()), &first),
-            (Pick::Tag("v1.0".to_owned()), &first),
-            (Pick::Tag("v1.0.1".to_owned()), &second),
-            (Pick::Commit(first.clone()), &first),
+        repo.git(&["tag", "vanilla", "old"]);
+
+        let range = |text| Pick::Version(VersionPick::check(text, false, &mut vec![]).unwrap());
+        for (pick, commit, version) in [
+            (Pick::DefaultBranch, &second, None),
+            (Pick::Branch("main".to_owned()), &second, None),
+            (Pick::Branch("old".to_owned()), &first, None),
+            (Pick::Tag("v1.0".to_owned()), &first, Some("1.0")),
+            (Pick::Tag("v1.0.1".to_owned()), &second, Some("1.0.1")),
+            (Pick::Tag("vanilla".to_owned()), &first, Some("vanilla")),
+            (Pick::Commit(first.clone()), &first, None),
+            (range("^1"), &second, Some("1.0.1")),
+            (range("<=1.0"), &first, Some("1.0")),
         ] {
             let label = format!("{pick:?}");
-            assert_eq!(find_commit(&repo, pick), Ok(commit.clone()), "{label}");
+            assert_eq!(
+                find_commit(&repo, pick),
+                Ok((commit.clone(), version.map(str::to_owned))),
+                "{label}"
+            );
         }
+        assert_eq!(
+            find_commit(&repo, range("^2")),
+            Err("no tag matches `version`".to_owned())
+        );
     }
 
     #[test]
