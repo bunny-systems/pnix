@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 #[derive(Debug, PartialEq)]
 pub(crate) struct VersionPick {
     range: Range,
@@ -43,8 +41,7 @@ impl VersionPick {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Range {
     Any,
-    Caret(Version),
-    Tilde(Version),
+    Between { from: Version, below: Version },
     AtLeast(Version),
     Above(Version),
     AtMost(Version),
@@ -57,10 +54,10 @@ impl Range {
             return Some(Range::Any);
         }
         if let Some(version) = text.strip_prefix("^") {
-            return Version::parse(version).map(Range::Caret);
+            return Range::up_to(version, next_breaking);
         }
         if let Some(version) = text.strip_prefix("~") {
-            return Version::parse(version).map(Range::Tilde);
+            return Range::up_to(version, next_minor);
         }
         if let Some(version) = text.strip_prefix(">=") {
             return Version::parse(version).map(Range::AtLeast);
@@ -77,11 +74,18 @@ impl Range {
         None
     }
 
+    fn up_to(from: &str, limit: fn(&[u64]) -> Version) -> Option<Range> {
+        let numbers = parse_numbers(from)?;
+        Some(Range::Between {
+            below: limit(&numbers),
+            from: Version::new(numbers),
+        })
+    }
+
     fn contains(&self, version: &Version) -> bool {
         match self {
             Range::Any => true,
-            Range::Caret(from) => version >= from && *version < from.next_breaking(),
-            Range::Tilde(from) => version >= from && *version < from.next_minor(),
+            Range::Between { from, below } => version >= from && version < below,
             Range::AtLeast(limit) => version >= limit,
             Range::Above(limit) => version > limit,
             Range::AtMost(limit) => version <= limit,
@@ -90,68 +94,45 @@ impl Range {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Version(Vec<u64>);
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.without_trailing_zeros()
-            .cmp(other.without_trailing_zeros())
-    }
-}
-
-impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Version {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for Version {}
 
 impl Version {
     fn parse(text: &str) -> Option<Version> {
-        if !text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'.')
-        {
-            return None;
+        parse_numbers(text).map(Version::new)
+    }
+
+    fn new(mut numbers: Vec<u64>) -> Version {
+        while numbers.last() == Some(&0) {
+            numbers.pop();
         }
-        text.split('.')
-            .map(|number| number.parse().ok())
-            .collect::<Option<Vec<u64>>>()
-            .map(Version)
-    }
-
-    fn without_trailing_zeros(&self) -> &[u64] {
-        let mut numbers = self.0.as_slice();
-        while let [rest @ .., 0] = numbers {
-            numbers = rest;
-        }
-        numbers
-    }
-
-    fn next_breaking(&self) -> Version {
-        let last = self.0.len() - 1;
-        let first_above_zero = self.0.iter().position(|number| *number > 0);
-        self.raised_at(first_above_zero.unwrap_or(last))
-    }
-
-    fn next_minor(&self) -> Version {
-        let last = self.0.len() - 1;
-        self.raised_at(last.min(1))
-    }
-
-    fn raised_at(&self, position: usize) -> Version {
-        let mut numbers = self.0[..=position].to_vec();
-        numbers[position] = numbers[position].saturating_add(1);
         Version(numbers)
     }
+}
+
+fn parse_numbers(text: &str) -> Option<Vec<u64>> {
+    if !text
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return None;
+    }
+    text.split('.').map(|number| number.parse().ok()).collect()
+}
+
+fn next_breaking(numbers: &[u64]) -> Version {
+    let first_above_zero = numbers.iter().position(|number| *number > 0);
+    raised_at(first_above_zero.unwrap_or(numbers.len() - 1), numbers)
+}
+
+fn next_minor(numbers: &[u64]) -> Version {
+    raised_at(1.min(numbers.len() - 1), numbers)
+}
+
+fn raised_at(position: usize, numbers: &[u64]) -> Version {
+    let mut numbers = numbers[..=position].to_vec();
+    numbers[position] = numbers[position].saturating_add(1);
+    Version::new(numbers)
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -215,8 +196,20 @@ mod tests {
     fn every_kind_of_range_is_read() {
         let ranges = [
             ("*", Range::Any),
-            ("^1.2.3", Range::Caret(Version(vec![1, 2, 3]))),
-            ("~1.3.2", Range::Tilde(Version(vec![1, 3, 2]))),
+            (
+                "^1.2.3",
+                Range::Between {
+                    from: Version(vec![1, 2, 3]),
+                    below: Version(vec![2]),
+                },
+            ),
+            (
+                "~1.3.2",
+                Range::Between {
+                    from: Version(vec![1, 3, 2]),
+                    below: Version(vec![1, 4]),
+                },
+            ),
             (">=1.4.5", Range::AtLeast(Version(vec![1, 4, 5]))),
             (">1.5.2", Range::Above(Version(vec![1, 5, 2]))),
             ("<=1.6.3", Range::AtMost(Version(vec![1, 6, 3]))),
@@ -252,7 +245,10 @@ mod tests {
             check("^1.2"),
             (
                 Some(VersionPick {
-                    range: Range::Caret(Version(vec![1, 2])),
+                    range: Range::Between {
+                        from: Version(vec![1, 2]),
+                        below: Version(vec![2])
+                    },
                     prerelease: true,
                 }),
                 vec![]
@@ -341,7 +337,7 @@ mod tests {
             ("1.4.rc1", vec![1, 4], false),
         ] {
             let tagged = TaggedVersion::parse(text).unwrap();
-            assert_eq!(tagged.version.0, numbers, "{text}");
+            assert_eq!(tagged.version, Version::new(numbers), "{text}");
             assert_eq!(tagged.stage == Stage::Finished, finished, "{text}");
         }
     }
