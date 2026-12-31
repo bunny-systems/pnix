@@ -10,6 +10,7 @@ mod found;
 mod hosts;
 mod lock;
 mod nix;
+mod nix_files;
 mod patch;
 mod pin;
 mod program;

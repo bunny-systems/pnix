@@ -2,6 +2,15 @@
 let
   inherit (builtins.fromJSON fetcher) kind;
   arguments = removeAttrs (builtins.fromJSON fetcher) [ "kind" ];
+
+  # The same name as in `nix/eval/fetch.nix`, or Nix downloads the file again.
+  fileName =
+    url:
+    let
+      parts = builtins.split "[^a-zA-Z0-9+._?=-]+" (baseNameOf url);
+    in
+    builtins.concatStringsSep "-" (builtins.filter builtins.isString parts);
+
   sourceOf = source: {
     path = source.outPath;
     hash = source.narHash;
@@ -12,7 +21,10 @@ in
   fetchTarball = sourceOf (builtins.fetchTree (arguments // { type = "tarball"; }));
   fetchGit = sourceOf (builtins.fetchGit arguments);
   fetchurl = rec {
-    path = builtins.fetchurl arguments.url;
+    path = builtins.fetchurl { # nib: ignore[unpinned-fetch]
+      inherit (arguments) url;
+      name = fileName arguments.url;
+    };
     hash = builtins.convertHash {
       hash = builtins.hashFile "sha256" path;
       hashAlgo = "sha256";
