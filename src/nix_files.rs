@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-const FILES: [(&str, &str); 11] = [
+const FILES: [(&str, &str); 12] = [
     ("default.nix", include_str!("../nix/default.nix")),
     ("eval/date.nix", include_str!("../nix/eval/date.nix")),
     ("eval/fetch.nix", include_str!("../nix/eval/fetch.nix")),
@@ -21,6 +21,7 @@ const FILES: [(&str, &str); 11] = [
         include_str!("../nix/eval/override.nix"),
     ),
     ("eval/patch.nix", include_str!("../nix/eval/patch.nix")),
+    ("eval/project.nix", include_str!("../nix/eval/project.nix")),
     ("eval/source.nix", include_str!("../nix/eval/source.nix")),
 ];
 
@@ -148,7 +149,7 @@ mod tests {
         assert_eq!(evaluate(&repo, "sources.git.version"), Ok(json!("1.2")));
         assert_eq!(
             evaluate(&repo, "builtins.attrNames sources.path"),
-            Ok(json!(["outPath"]))
+            Ok(json!(["outPath", "sources"]))
         );
     }
 
@@ -739,7 +740,7 @@ mod tests {
             &[("PNIX_OVERRIDES", &overrides)],
             "builtins.attrNames sources.foot",
         );
-        assert_eq!(result, Ok(json!(["outPath"])));
+        assert_eq!(result, Ok(json!(["outPath", "sources"])));
         assert!(
             messages.contains("its 2 patches are not applied"),
             "{messages}"
@@ -773,5 +774,111 @@ mod tests {
             error.contains("`PNIX_OVERRIDE` is set, but pnix reads `PNIX_OVERRIDES`"),
             "{error}"
         );
+    }
+
+    // `foo` is a project with its own pins, and a pin of `repo`.
+    fn repo_with_a_project(test: &str) -> TestRepo {
+        let repo = repo_with_flakes(test);
+        let foo = Path::new(repo.url()).join("foo");
+        write_files(
+            &foo,
+            &[
+                ("pkgs/name", "theirs"),
+                ("lib/name", "theirs"),
+                ("app/flake.nix", "{ inputs.pkgs = { }; outputs = _: { }; }"),
+                (
+                    "pins.nix",
+                    "{ pins.pkgs.source = ./pkgs; pins.lib.source = ./lib; pins.app.source = ./app; }",
+                ),
+            ],
+        );
+        lock_in(&foo);
+        // Otherwise they are pins of `repo` too.
+        fs::remove_file(foo.join("pins.nix")).unwrap();
+        repo
+    }
+
+    fn lock_in(project: &Path) {
+        let collected = collect(project).unwrap().collected;
+        let empty = Lock::new(BTreeMap::new());
+        let update = update(&collected, &empty, project, false).unwrap();
+        write(&project.join(".pnix")).unwrap();
+        update.lock.write(&project.join(LOCK)).unwrap();
+    }
+
+    #[test]
+    fn follows_applies_to_the_pins_of_a_project() {
+        let repo = repo_with_a_project("nix-project");
+        let places = |foo: &str, arguments: &str| {
+            let pins = format!("{FLAKE_PINS} pins.foo = {{ source = ./foo; {foo} }};");
+            lock(&repo, &pins);
+            evaluate_with(
+                &repo,
+                arguments,
+                r#"
+                    let
+                        folder = source: baseNameOf (toString source.outPath);
+                        inherit (sources.foo.sources) pkgs lib app;
+                    in
+                    map folder [ pkgs lib app.inputs.pkgs ]
+                "#,
+            )
+        };
+        let ours = json!(["new", "lib", "new"]);
+
+        assert_eq!(
+            places("", r#"{ allFollows.pkgs = "new"; }"#),
+            Ok(ours.clone())
+        );
+        assert_eq!(
+            places(
+                r#"follows.pkgs = "new";"#,
+                r#"{ allFollows = { pkgs = "other"; unknown = "other"; }; }"#
+            ),
+            Ok(ours)
+        );
+        assert_eq!(
+            places(
+                r#"follows.pkgs = "new"; excludeFollows = [ "lib" ];"#,
+                r#"{ allFollows.lib = "other"; }"#
+            ),
+            Ok(json!(["new", "lib", "new"]))
+        );
+        let error = places("", "{ }").unwrap_err();
+        assert!(error.contains("the input `pkgs` of `app`"), "{error}");
+    }
+
+    #[test]
+    fn an_override_does_not_reach_the_pins_of_a_project() {
+        let repo = repo_with_a_project("nix-project-override");
+        lock(&repo, &format!("{FLAKE_PINS} pins.foo.source = ./foo;"));
+        let overrides = format!("new={}/other", repo.url());
+        let expression = r#"builtins.readFile "${sources.foo.sources.pkgs}/name""#;
+        assert_eq!(
+            overridden(&repo, &overrides, expression),
+            Ok(json!("theirs"))
+        );
+    }
+
+    #[test]
+    fn a_project_without_a_fitting_pnix_is_an_error() {
+        let repo = repo_with_a_project("nix-project-wrong");
+        let foo = Path::new(repo.url()).join("foo");
+        lock(
+            &repo,
+            "pins.foo.source = ./foo; pins.plain.source = ./foo/lib;",
+        );
+        let error = |pin: &str| {
+            let expression = format!("builtins.attrNames sources.{pin}.sources");
+            evaluate(&repo, &expression).unwrap_err()
+        };
+
+        assert!(error("plain").contains("`plain` has no `.pnix`"));
+        for old in ["{ allFollow ? { } }: { }", "{ }"] {
+            fs::write(foo.join(".pnix/default.nix"), old).unwrap();
+            assert!(error("foo").contains("`foo` uses another version of pnix"));
+        }
+        let wrong = evaluate_with(&repo, "{ replace.bar = ./.; }", "sources.foo.outPath");
+        assert!(wrong.unwrap_err().contains("`replace.bar` is not a pin"));
     }
 }

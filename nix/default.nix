@@ -1,6 +1,8 @@
 # Written by pnix, changes are overwritten by `pnix init`.
 {
   allFollows ? { },
+  replace ? { },
+  readOverrides ? true,
   system ? builtins.currentSystem or "x86_64-linux",
 }:
 let
@@ -15,9 +17,10 @@ let
       ;
   };
   toSource = import ./eval/source.nix;
-  overrides = import ./eval/override.nix lock.pins;
-  loadFlake = import ./eval/flake-lock.nix { inherit fetch; };
+  overrides = if readOverrides then import ./eval/override.nix lock.pins else { };
   followsOf = import ./eval/follows.nix { inherit allFollows sources; };
+  loadFlake = import ./eval/flake-lock.nix { inherit fetch; };
+  loadProject = import ./eval/project.nix;
 
   load =
     name:
@@ -25,16 +28,32 @@ let
     let
       source = overrides.${name} or (toSource locked (applyPatches locked (fetch locked.fetch)));
       folder = if declaration ? dir then source.outPath + "/${declaration.dir}" else source.outPath;
+      follows = followsOf declaration;
       isFlake = declaration.flake or (builtins.pathExists (folder + "/flake.nix"));
     in
     if isFlake then
       loadFlake {
-        inherit name source folder;
-        follows = followsOf declaration;
+        inherit
+          name
+          source
+          folder
+          follows
+          ;
       }
     else
-      source;
+      source
+      // {
+        sources = loadProject {
+          inherit
+            name
+            folder
+            follows
+            system
+            ;
+        };
+      };
 
-  sources = builtins.mapAttrs load lock.pins;
+  sources = builtins.mapAttrs (name: pin: replace.${name} or (load name pin)) lock.pins;
+  notPins = builtins.attrNames (removeAttrs replace (builtins.attrNames lock.pins));
 in
-sources
+if notPins == [ ] then sources else throw "pnix: `replace.${builtins.head notPins}` is not a pin"
