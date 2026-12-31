@@ -1,15 +1,157 @@
+use std::collections::BTreeMap;
+use std::iter;
+use std::panic;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
+use crate::check::{Problem, check, pin_and_files};
+use crate::collect::Collected;
 use crate::declaration::Declaration;
-use crate::lock::{LockEntry, declaration_in};
+use crate::lock::{Lock, LockEntry, declaration_in};
+use crate::pin::Pin;
+
+const AT_ONCE: usize = 8;
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Step {
-    LookUp,
-    Keep,
+pub(crate) struct Update {
+    pub(crate) lock: Lock,
+    pub(crate) outcomes: BTreeMap<String, Outcome>,
 }
 
-pub(crate) fn next_step(
+#[derive(Debug, PartialEq)]
+pub(crate) enum Outcome {
+    New,
+    Updated,
+    DeclarationChanged,
+    Unchanged,
+    Frozen,
+    Removed,
+    Failed(String),
+}
+
+struct Task<'a> {
+    pin: Pin,
+    declaration: &'a Declaration,
+    old: Option<&'a LockEntry>,
+    step: Step,
+}
+
+pub(crate) fn update(
+    collected: &[Collected],
+    old: &Lock,
+    project: &Path,
+    force: bool,
+) -> Result<Update, Vec<Problem>> {
+    let tasks = plan(collected, old, project, force)?;
+
+    let mut pins = BTreeMap::new();
+    let mut outcomes: BTreeMap<String, Outcome> = old
+        .pins
+        .keys()
+        .map(|name| (name.clone(), Outcome::Removed))
+        .collect();
+    for (name, entry, outcome) in in_parallel(&tasks, |task| task.run(project)) {
+        pins.extend(entry.map(|entry| (name.clone(), entry)));
+        outcomes.insert(name, outcome);
+    }
+    Ok(Update {
+        lock: Lock::new(pins),
+        outcomes,
+    })
+}
+
+fn plan<'a>(
+    collected: &'a [Collected],
+    old: &'a Lock,
+    project: &Path,
+    force: bool,
+) -> Result<Vec<Task<'a>>, Vec<Problem>> {
+    let mut tasks = Vec::new();
+    let mut problems = Vec::new();
+    for pin in check(collected)? {
+        let entries: Vec<&Collected> = collected
+            .iter()
+            .filter(|entry| entry.name == pin.name)
+            .collect();
+        let declaration = &entries[0].declaration;
+        let old = old.pins.get(&pin.name);
+        match next_step(&pin.name, declaration, old, project, force) {
+            Ok(step) => tasks.push(Task {
+                pin,
+                declaration,
+                old,
+                step,
+            }),
+            Err(details) => problems.push(Problem {
+                headline: pin_and_files(&pin.name, &entries),
+                details,
+            }),
+        }
+    }
+
+    if problems.is_empty() {
+        Ok(tasks)
+    } else {
+        Err(problems)
+    }
+}
+
+impl Task<'_> {
+    fn run(&self, project: &Path) -> (String, Option<LockEntry>, Outcome) {
+        let (entry, outcome) = match (&self.step, self.old) {
+            (Step::Keep(entry), _) => (Some((**entry).clone()), Outcome::Frozen),
+            (Step::LookUp, old) => {
+                match LockEntry::create(&self.pin, self.declaration, old, project) {
+                    Ok(entry) => {
+                        let outcome = outcome(old, &entry);
+                        (Some(entry), outcome)
+                    }
+                    Err(error) => (old.cloned(), Outcome::Failed(error)),
+                }
+            }
+        };
+        (self.pin.name.clone(), entry, outcome)
+    }
+}
+
+fn outcome(old: Option<&LockEntry>, new: &LockEntry) -> Outcome {
+    match old {
+        None => Outcome::New,
+        Some(old) if old.locked != new.locked => Outcome::Updated,
+        Some(old) if old.declaration != new.declaration => Outcome::DeclarationChanged,
+        Some(_) => Outcome::Unchanged,
+    }
+}
+
+fn in_parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        iter::from_fn(|| items.get(next.fetch_add(1, Ordering::Relaxed)))
+            .map(&run)
+            .collect::<Vec<R>>()
+    };
+
+    thread::scope(|scope| {
+        let workers: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|crash| panic::resume_unwind(crash))
+            })
+            .collect()
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    LookUp,
+    Keep(Box<LockEntry>),
+}
+
+fn next_step(
     name: &str,
     declaration: &Declaration,
     old: Option<&LockEntry>,
@@ -21,9 +163,13 @@ pub(crate) fn next_step(
         return Ok(Step::LookUp);
     };
 
-    let changed = declaration_in(project, declaration).changed_download(&old.declaration);
+    let declaration = declaration_in(project, declaration);
+    let changed = declaration.changed_download(&old.declaration);
     if changed.is_empty() {
-        Ok(Step::Keep)
+        Ok(Step::Keep(Box::new(LockEntry {
+            declaration,
+            locked: old.locked.clone(),
+        })))
     } else {
         Err(vec![
             format!("is frozen, but `{}` changed", changed.join("`, `")),
@@ -34,11 +180,151 @@ pub(crate) fn next_step(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::Barrier;
+
     use super::*;
+    use crate::collect::collect;
     use crate::found::Fetcher;
     use crate::lock::{Fetch, Locked};
+    use crate::test_repo::TestRepo;
 
-    fn step(old: Option<&str>, new: &str, force: bool) -> Result<Step, Vec<String>> {
+    fn run(repo: &TestRepo, pins: &str, old: &Lock, force: bool) -> Result<Update, Vec<Problem>> {
+        let project = Path::new(repo.url());
+        fs::write(project.join("pins.nix"), format!("{{ {pins} }}")).unwrap();
+        let collected = collect(project).unwrap().collected;
+        update(&collected, old, project, force)
+    }
+
+    fn outcomes(update: &Update) -> Vec<(&str, &Outcome)> {
+        update
+            .outcomes
+            .iter()
+            .map(|(name, outcome)| (name.as_str(), outcome))
+            .collect()
+    }
+
+    fn commit_of(update: &Update, name: &str) -> String {
+        update.lock.pins[name].locked.commit.clone().unwrap()
+    }
+
+    fn empty_lock() -> Lock {
+        Lock::new(BTreeMap::new())
+    }
+
+    const SELF: &str = r#"pins.foot = { source = ./.; type = "git"; };"#;
+
+    #[test]
+    fn every_change_of_a_pin_has_its_outcome() {
+        let repo = TestRepo::new("update-outcomes");
+        let first = run(&repo, SELF, &empty_lock(), false).unwrap();
+        assert_eq!(outcomes(&first), [("foot", &Outcome::New)]);
+        assert_eq!(commit_of(&first, "foot"), repo.commit());
+
+        let same = run(&repo, SELF, &first.lock, false).unwrap();
+        assert_eq!(outcomes(&same), [("foot", &Outcome::Unchanged)]);
+        assert_eq!(same.lock, first.lock);
+
+        let grouped = r#"pins.foot = { source = ./.; type = "git"; groups = [ "terminal" ]; };"#;
+        let declared = run(&repo, grouped, &same.lock, false).unwrap();
+        assert_eq!(
+            outcomes(&declared),
+            [("foot", &Outcome::DeclarationChanged)]
+        );
+
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+        let newer = run(&repo, SELF, &declared.lock, false).unwrap();
+        assert_eq!(outcomes(&newer), [("foot", &Outcome::Updated)]);
+        assert_eq!(commit_of(&newer, "foot"), repo.commit());
+
+        let removed = run(&repo, "pins = { };", &newer.lock, false).unwrap();
+        assert_eq!(outcomes(&removed), [("foot", &Outcome::Removed)]);
+        assert_eq!(removed.lock, empty_lock());
+    }
+
+    #[test]
+    fn a_failed_pin_keeps_its_old_state_and_the_others_continue() {
+        let repo = TestRepo::new("update-failed");
+        let first = run(&repo, SELF, &empty_lock(), false).unwrap();
+        let broken = r#"
+            pins.foot = { source = ./.; type = "git"; branch = "nope"; };
+            pins.new = { source = ./.; type = "git"; tag = "nope"; };
+            pins.fine = { source = ./.; type = "git"; };
+        "#;
+        let second = run(&repo, broken, &first.lock, false).unwrap();
+        assert_eq!(
+            outcomes(&second),
+            [
+                ("fine", &Outcome::New),
+                (
+                    "foot",
+                    &Outcome::Failed("there is no branch `nope`".to_owned())
+                ),
+                ("new", &Outcome::Failed("there is no tag `nope`".to_owned())),
+            ]
+        );
+        assert_eq!(second.lock.pins["foot"], first.lock.pins["foot"]);
+        assert!(!second.lock.pins.contains_key("new"));
+    }
+
+    #[test]
+    fn a_frozen_pin_only_moves_with_force() {
+        let repo = TestRepo::new("update-frozen");
+        let old_commit = repo.commit();
+        let first = run(&repo, SELF, &empty_lock(), false).unwrap();
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+
+        let frozen = r#"pins.foot = { source = ./.; type = "git"; frozen = true; };"#;
+        let held = run(&repo, frozen, &first.lock, false).unwrap();
+        assert_eq!(outcomes(&held), [("foot", &Outcome::Frozen)]);
+        assert_eq!(commit_of(&held, "foot"), old_commit);
+        assert_eq!(held.lock.pins["foot"].declaration.frozen, Some(true));
+
+        let forced = run(&repo, frozen, &held.lock, true).unwrap();
+        assert_eq!(outcomes(&forced), [("foot", &Outcome::Updated)]);
+        assert_eq!(commit_of(&forced, "foot"), repo.commit());
+    }
+
+    #[test]
+    fn a_problem_with_a_frozen_pin_says_where_it_is() {
+        let repo = TestRepo::new("update-problem");
+        let first = run(&repo, SELF, &empty_lock(), false).unwrap();
+        let changed =
+            r#"pins.foot = { source = ./.; type = "git"; branch = "main"; frozen = true; };"#;
+        let problems = run(&repo, changed, &first.lock, false).unwrap_err();
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].headline, "pin `foot` in pins.nix:1");
+        assert_eq!(problems[0].details[0], "is frozen, but `branch` changed");
+    }
+
+    #[test]
+    fn the_same_commit_is_not_downloaded_again() {
+        let repo = TestRepo::new("update-same-commit");
+        let mut old = run(&repo, SELF, &empty_lock(), false).unwrap().lock;
+        let marked = Some("sha256-from-the-lock".to_owned());
+        old.pins.get_mut("foot").unwrap().locked.fetch.hash = marked.clone();
+
+        let same = run(&repo, SELF, &old, false).unwrap().lock;
+        assert_eq!(same.pins["foot"].locked.fetch.hash, marked);
+
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+        let newer = run(&repo, SELF, &old, false).unwrap().lock;
+        assert_ne!(newer.pins["foot"].locked.fetch.hash, marked);
+    }
+
+    #[test]
+    fn every_item_runs_and_several_run_at_once() {
+        let everyone_started = Barrier::new(AT_ONCE);
+        let items: Vec<usize> = (0..AT_ONCE * 3).collect();
+        let mut results = in_parallel(&items, |item| {
+            everyone_started.wait();
+            *item
+        });
+        results.sort_unstable();
+        assert_eq!(results, items);
+    }
+
+    fn kept(old: Option<&str>, new: &str, force: bool) -> Result<bool, Vec<String>> {
         let old = old.map(|old| LockEntry {
             declaration: serde_json::from_str(old).unwrap(),
             locked: Locked {
@@ -55,6 +341,7 @@ mod tests {
         });
         let new = serde_json::from_str(new).unwrap();
         next_step("foot", &new, old.as_ref(), Path::new("/project"), force)
+            .map(|step| step != Step::LookUp)
     }
 
     const MAIN: &str = r#"{ "source": "https://codeberg.org/dnkl/foot", "branch": "main" }"#;
@@ -64,15 +351,15 @@ mod tests {
 
     #[test]
     fn a_pin_that_is_not_frozen_is_looked_up() {
-        assert_eq!(step(Some(MAIN), MAIN, false), Ok(Step::LookUp));
-        assert_eq!(step(Some(FROZEN), MAIN, false), Ok(Step::LookUp));
+        assert_eq!(kept(Some(MAIN), MAIN, false), Ok(false));
+        assert_eq!(kept(Some(FROZEN), MAIN, false), Ok(false));
     }
 
     #[test]
     fn a_new_frozen_pin_is_looked_up_once() {
-        assert_eq!(step(None, FROZEN, false), Ok(Step::LookUp));
-        assert_eq!(step(Some(MAIN), FROZEN, false), Ok(Step::Keep));
-        assert_eq!(step(Some(FROZEN), FROZEN, false), Ok(Step::Keep));
+        assert_eq!(kept(None, FROZEN, false), Ok(false));
+        assert_eq!(kept(Some(MAIN), FROZEN, false), Ok(true));
+        assert_eq!(kept(Some(FROZEN), FROZEN, false), Ok(true));
     }
 
     #[test]
@@ -88,13 +375,13 @@ mod tests {
             "follows": { "nixpkgs": "nixpkgs" },
             "excludeFollows": ["utils"]
         }"#;
-        assert_eq!(step(Some(FROZEN), new, false), Ok(Step::Keep));
+        assert_eq!(kept(Some(FROZEN), new, false), Ok(true));
     }
 
     #[test]
     fn a_changed_download_of_a_frozen_pin_is_a_problem() {
         assert_eq!(
-            step(Some(FROZEN), FROZEN_ON_DEV, false),
+            kept(Some(FROZEN), FROZEN_ON_DEV, false),
             Err(vec![
                 "is frozen, but `branch`, `submodules` changed".to_owned(),
                 "undo the change, or run `pnix update foot --force`".to_owned(),
@@ -104,15 +391,15 @@ mod tests {
 
     #[test]
     fn force_looks_up_a_frozen_pin() {
-        assert_eq!(step(Some(FROZEN), FROZEN, true), Ok(Step::LookUp));
-        assert_eq!(step(Some(FROZEN), FROZEN_ON_DEV, true), Ok(Step::LookUp));
+        assert_eq!(kept(Some(FROZEN), FROZEN, true), Ok(false));
+        assert_eq!(kept(Some(FROZEN), FROZEN_ON_DEV, true), Ok(false));
     }
 
     #[test]
     fn local_paths_are_compared_as_the_lock_stores_them() {
         let old = r#"{ "source": "./foot", "type": "git", "patches": ["./fix.patch"] }"#;
         let same = r#"{ "source": "/project/foot", "type": "git", "patches": ["/project/fix.patch"], "frozen": true }"#;
-        assert_eq!(step(Some(old), same, false), Ok(Step::Keep));
+        assert_eq!(kept(Some(old), same, false), Ok(true));
     }
 
     #[test]
@@ -129,7 +416,7 @@ mod tests {
             ("patches", r#"["/fix.patch"]"#),
         ] {
             let new = format!(r#"{{ "frozen": true, "{field}": {value} }}"#);
-            let problem = step(Some("{}"), &new, false).unwrap_err();
+            let problem = kept(Some("{}"), &new, false).unwrap_err();
             assert_eq!(problem[0], format!("is frozen, but `{field}` changed"));
         }
     }

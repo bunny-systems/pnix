@@ -37,16 +37,16 @@ pub(crate) fn check(collected: &[Collected]) -> Result<Vec<Pin>, Vec<Problem>> {
 
 fn check_name(name: &str, entries: &[&Collected], by_name: &ByName) -> Result<Pin, Problem> {
     let declaration = &entries[0].declaration;
-    let mut files: Vec<String> = entries.iter().map(|entry| entry.location()).collect();
 
     if entries
         .iter()
         .any(|entry| entry.declaration != *declaration)
     {
-        files.push("give one of them a different name".to_owned());
+        let mut details: Vec<String> = entries.iter().map(|entry| entry.location()).collect();
+        details.push("give one of them a different name".to_owned());
         return Err(Problem {
             headline: format!("pin `{name}` is declared differently"),
-            details: files,
+            details,
         });
     }
 
@@ -57,11 +57,16 @@ fn check_name(name: &str, entries: &[&Collected], by_name: &ByName) -> Result<Pi
             let mut details = result.err().unwrap_or_default();
             details.extend(missing_pins);
             Err(Problem {
-                headline: format!("pin `{name}` in {}", files.join(", ")),
+                headline: pin_and_files(name, entries),
                 details,
             })
         }
     }
+}
+
+pub(crate) fn pin_and_files(name: &str, entries: &[&Collected]) -> String {
+    let files: Vec<String> = entries.iter().map(|entry| entry.location()).collect();
+    format!("pin `{name}` in {}", files.join(", "))
 }
 
 fn check_follows(declaration: &Declaration, by_name: &ByName) -> Vec<String> {

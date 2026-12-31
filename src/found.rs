@@ -9,7 +9,7 @@ pub(crate) struct Found {
     pub(crate) version: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Fetcher {
     FetchTarball {

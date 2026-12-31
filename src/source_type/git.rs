@@ -2,7 +2,7 @@ use super::{KnownType, SourceType, ends_with_any, is_web_url, starts_with_any};
 use crate::declaration::Declaration;
 use crate::found::{Fetcher, Found};
 use crate::hosts;
-use crate::remote::{list_refs, list_tags};
+use crate::remote::{default_commit, list_refs, list_tags};
 use crate::version::VersionPick;
 
 #[derive(Debug, PartialEq)]
@@ -82,20 +82,15 @@ impl Git {
         let (filter, name, version, missing) = match &self.pick {
             Pick::Commit(commit) => return Ok((commit.clone(), None)),
             Pick::Version(version_pick) => return self.find_newest(version_pick),
-            Pick::DefaultBranch => (
-                None,
-                "HEAD".to_owned(),
-                None,
-                "the repo has no default branch".to_owned(),
-            ),
+            Pick::DefaultBranch => return Ok((default_commit(&self.source)?, None)),
             Pick::Branch(branch) => (
-                Some("--branches"),
+                "--branches",
                 format!("refs/heads/{branch}"),
                 None,
                 format!("there is no branch `{branch}`"),
             ),
             Pick::Tag(tag) => (
-                Some("--tags"),
+                "--tags",
                 format!("refs/tags/{tag}"),
                 Some(without_v(tag).to_owned()),
                 format!("there is no tag `{tag}`"),
@@ -103,10 +98,9 @@ impl Git {
         };
 
         let pattern = format!("{name}*");
-        let mut arguments = Vec::from_iter(filter);
-        arguments.extend(["--", &self.source, &pattern]);
-
-        let commit = list_refs(&arguments)?.remove(&name).ok_or(missing)?;
+        let commit = list_refs(&[filter, "--", &self.source, &pattern])?
+            .remove(&name)
+            .ok_or(missing)?;
         Ok((commit, version))
     }
 

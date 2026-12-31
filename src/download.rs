@@ -5,6 +5,9 @@ use crate::nix;
 
 const DOWNLOAD_NIX: &str = include_str!("download.nix");
 
+// Archives without a real date often say 1970 or 1980.
+const YEAR_2000: i64 = 946_684_800;
+
 #[derive(Debug, PartialEq, Deserialize)]
 pub(crate) struct Downloaded {
     pub(crate) hash: String,
@@ -30,9 +33,9 @@ pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> 
 
     let mut downloaded: Downloaded = serde_json::from_str(&answer)
         .map_err(|error| format!("could not read the answer from Nix: {error}"))?;
-    if is_zip(fetcher) {
-        downloaded.date = None;
-    }
+    downloaded.date = downloaded
+        .date
+        .filter(|date| *date >= YEAR_2000 && !is_zip(fetcher));
     Ok(Some(downloaded))
 }
 
@@ -71,6 +74,21 @@ mod tests {
         });
         assert_eq!(archive, clone);
         assert_eq!(archive.unwrap().unwrap().date, Some(date));
+    }
+
+    #[test]
+    fn a_placeholder_date_is_left_out() {
+        let repo = repo_with_a_file("download-date");
+        repo.git(&[
+            "archive",
+            "--prefix=a/",
+            "--mtime=1980-01-01",
+            "--output=a.tar.gz",
+            "HEAD",
+        ]);
+        let url = format!("file://{}/a.tar.gz", repo.url());
+        let downloaded = download(&Fetcher::FetchTarball { url }).unwrap().unwrap();
+        assert_eq!(downloaded.date, None);
     }
 
     #[test]

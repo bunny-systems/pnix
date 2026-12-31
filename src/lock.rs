@@ -19,13 +19,13 @@ pub(crate) struct Lock {
     pub(crate) pins: BTreeMap<String, LockEntry>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LockEntry {
     pub(crate) declaration: Declaration,
     pub(crate) locked: Locked,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Locked {
     pub(crate) fetch: Fetch,
     pub(crate) commit: Option<String>,
@@ -33,7 +33,7 @@ pub(crate) struct Locked {
     pub(crate) date: Option<i64>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Fetch {
     #[serde(flatten)]
     pub(crate) fetcher: Fetcher,
@@ -91,6 +91,7 @@ impl LockEntry {
     pub(crate) fn create(
         pin: &Pin,
         declaration: &Declaration,
+        old: Option<&LockEntry>,
         project: &Path,
     ) -> Result<LockEntry, String> {
         let Found {
@@ -98,16 +99,23 @@ impl LockEntry {
             commit,
             version,
         } = pin.source_type.look_up()?;
-        let (hash, date) = match download(&fetcher)? {
-            Some(Downloaded { hash, date }) => (Some(hash), date),
-            None => (None, None),
+        let stored_fetcher = fetcher_in(project, &fetcher);
+        let same_commit = old
+            .map(|old| &old.locked)
+            .filter(|old| commit.is_some() && old.fetch.fetcher == stored_fetcher);
+        let (hash, date) = match same_commit {
+            Some(old) => (old.fetch.hash.clone(), old.date),
+            None => match download(&fetcher)? {
+                Some(Downloaded { hash, date }) => (Some(hash), date),
+                None => (None, None),
+            },
         };
 
         Ok(LockEntry {
             declaration: declaration_in(project, declaration),
             locked: Locked {
                 fetch: Fetch {
-                    fetcher: fetcher_in(project, fetcher),
+                    fetcher: stored_fetcher,
                     hash,
                 },
                 commit,
@@ -130,21 +138,21 @@ pub(crate) fn declaration_in(project: &Path, declaration: &Declaration) -> Decla
     }
 }
 
-fn fetcher_in(project: &Path, fetcher: Fetcher) -> Fetcher {
+fn fetcher_in(project: &Path, fetcher: &Fetcher) -> Fetcher {
     match fetcher {
         Fetcher::FetchGit {
             url,
             commit,
             submodules,
         } => Fetcher::FetchGit {
-            url: path_in(project, &url),
-            commit,
-            submodules,
+            url: path_in(project, url),
+            commit: commit.clone(),
+            submodules: *submodules,
         },
         Fetcher::Path { path } => Fetcher::Path {
             path: path_in(project, &path.to_string_lossy()).into(),
         },
-        Fetcher::FetchTarball { .. } | Fetcher::FetchUrl { .. } => fetcher,
+        Fetcher::FetchTarball { .. } | Fetcher::FetchUrl { .. } => fetcher.clone(),
     }
 }
 
@@ -245,7 +253,7 @@ mod tests {
         let entry = |name: &str| {
             let pin = pins.iter().find(|pin| pin.name == name).unwrap();
             let declared = collected.iter().find(|entry| entry.name == name).unwrap();
-            LockEntry::create(pin, &declared.declaration, project).unwrap()
+            LockEntry::create(pin, &declared.declaration, None, project).unwrap()
         };
 
         let release = entry("release");
