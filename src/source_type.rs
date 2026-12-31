@@ -63,6 +63,10 @@ impl SourceType {
             problems.push("`source` is missing".to_owned());
             return None;
         };
+        if let Some(problem) = quoted_path(source) {
+            problems.push(problem);
+            return None;
+        }
 
         let known_type = match &declaration.r#type {
             Some(name) => KNOWN_TYPES.iter().find(|known| known.name == name),
@@ -137,7 +141,13 @@ pub(crate) fn is_web_url(source: &str) -> bool {
 }
 
 pub(crate) fn is_local_path(source: &str) -> bool {
-    starts_with_any(source, &["/", "./", "../"])
+    source.starts_with('/')
+}
+
+// Nix makes every path absolute, so a relative one was written as text.
+pub(crate) fn quoted_path(text: &str) -> Option<String> {
+    starts_with_any(text, &["./", "../"])
+        .then(|| format!("`{text}` is text, write it as a path without quotes"))
 }
 
 fn starts_with_any(source: &str, starts: &[&str]) -> bool {

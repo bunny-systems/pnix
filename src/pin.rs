@@ -69,7 +69,7 @@ mod tests {
                 "branch": "main",
                 "submodules": true,
                 "groups": ["desktop"],
-                "patches": ["https://github.com/hyprwm/Hyprland/pull/12.diff", "../fix.patch"],
+                "patches": ["https://github.com/hyprwm/Hyprland/pull/12.diff", "/home/me/fix.patch"],
                 "follows": { "nixpkgs": "nixpkgs" }
             }"#,
         )
@@ -88,7 +88,7 @@ mod tests {
                 frozen: false,
                 patches: vec![
                     Patch::Url("https://github.com/hyprwm/Hyprland/pull/12.diff".to_owned()),
-                    Patch::File("../fix.patch".into()),
+                    Patch::File("/home/me/fix.patch".into()),
                 ],
                 flake_options: FlakeOptions {
                     flake: None,
@@ -126,7 +126,7 @@ mod tests {
         let declaration = serde_json::from_str(
             r#"{
                 "source": "https://github.com/hyprwm/Hyprland",
-                "patches": ["fix.patch", "./fix.patch", "pull/12"]
+                "patches": ["fix.patch", "/home/me/fix.patch", "pull/12"]
             }"#,
         )
         .unwrap();
@@ -135,6 +135,19 @@ mod tests {
             Err(vec![
                 "`fix.patch` is not a patch, use a url or a path like `./fix.patch`".to_owned(),
                 "`pull/12` is not a patch, use a url or a path like `./fix.patch`".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_path_in_quotes_is_a_problem() {
+        let declaration =
+            serde_json::from_str(r#"{ "source": "./foot", "patches": ["../fix.patch"] }"#).unwrap();
+        assert_eq!(
+            Pin::check("foot", &declaration),
+            Err(vec![
+                "`./foot` is text, write it as a path without quotes".to_owned(),
+                "`../fix.patch` is text, write it as a path without quotes".to_owned(),
             ])
         );
     }
@@ -161,7 +174,9 @@ mod tests {
             vec!["`submodules` does not work with type `archive`"]
         );
         assert_eq!(
-            problems(r#"{ "source": "/home/nimeses/foot", "patches": ["./fix.patch"] }"#),
+            problems(
+                r#"{ "source": "/home/nimeses/foot", "patches": ["/home/nimeses/fix.patch"] }"#
+            ),
             vec!["`patches` does not work with type `path`"]
         );
         assert_eq!(

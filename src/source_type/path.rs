@@ -47,8 +47,6 @@ mod tests {
     #[test]
     fn only_local_paths_are_paths() {
         assert!(Path::infer("/home/nimeses/niri"));
-        assert!(Path::infer("./niri"));
-        assert!(Path::infer("../niri"));
         assert!(!Path::infer("https://example.org/niri"));
     }
 }

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::source_type::{is_local_path, is_web_url};
+use crate::source_type::{is_local_path, is_web_url, quoted_path};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Patch {
@@ -14,6 +14,9 @@ impl Patch {
             Some(Patch::File(PathBuf::from(text)))
         } else if is_web_url(text) {
             Some(Patch::Url(text.to_string()))
+        } else if let Some(problem) = quoted_path(text) {
+            problems.push(problem);
+            None
         } else {
             problems.push(format!(
                 "`{text}` is not a patch, use a url or a path like `./fix.patch`"
