@@ -18,7 +18,7 @@ in
   lastModifiedDate = toFlakeDate locked.date;
 }
 // onlyIf (locked.fetch ? hash && isFolder) {
-  narHash = locked.fetch.hash;
+  narHash = locked.patchedHash or locked.fetch.hash;
 }
 // onlyIf (locked ? version) {
   inherit (locked) version;

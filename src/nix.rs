@@ -23,16 +23,17 @@ pub(crate) fn evaluate(
 }
 
 pub(crate) fn hash_file(file: &Path) -> Result<String, String> {
-    hash(file, &["--flat"])
+    // The only form that `builtins.hashFile` can be compared with.
+    hash(file, &["--flat", "--base16"]).map(|hash| format!("sha256:{hash}"))
 }
 
 pub(crate) fn hash_folder(folder: &Path) -> Result<String, String> {
-    hash(folder, &[])
+    hash(folder, &["--sri"])
 }
 
 fn hash(path: &Path, arguments: &[&str]) -> Result<String, String> {
     let hash = run(Command::new("nix-hash")
-        .args(["--type", "sha256", "--sri"])
+        .args(["--type", "sha256"])
         .args(arguments)
         .arg(path))?;
     Ok(hash.trim().to_owned())

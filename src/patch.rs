@@ -142,7 +142,8 @@ mod tests {
             locked(&Patch::File(file)),
             Ok(LockedPatch::File {
                 path: "./my fix.patch".to_owned(),
-                hash: DIFF_HASH.to_owned(),
+                hash: "sha256:eff859f83086b0c226a41ad2a4970a82949c750180bb251c97b8a5bde5f3f42e"
+                    .to_owned(),
             })
         );
         assert_eq!(

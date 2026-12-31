@@ -47,6 +47,19 @@ let
       }).outPath;
 
     path = { path, ... }: localPath path;
+
+    file =
+      { path, hash, ... }:
+      let
+        file = localPath path;
+      in
+      if "sha256:${builtins.hashFile "sha256" file}" != hash then
+        throw "pnix: `${path}` was changed, run `pnix update`"
+      else
+        builtins.path {
+          path = file;
+          name = fileName path;
+        };
   };
 in
 fetch: fetchers.${fetch.kind} fetch

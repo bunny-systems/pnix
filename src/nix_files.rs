@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::Path;
 
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 6] = [
     ("default.nix", include_str!("../nix/default.nix")),
     ("eval/date.nix", include_str!("../nix/eval/date.nix")),
     ("eval/fetch.nix", include_str!("../nix/eval/fetch.nix")),
     ("eval/lock.nix", include_str!("../nix/eval/lock.nix")),
+    ("eval/patch.nix", include_str!("../nix/eval/patch.nix")),
     ("eval/source.nix", include_str!("../nix/eval/source.nix")),
 ];
 
@@ -48,7 +49,14 @@ mod tests {
     }
 
     fn evaluate(repo: &TestRepo, expression: &str) -> Result<Value, String> {
-        let expression = format!("let sources = import {}/.pnix; in {expression}", repo.url());
+        evaluate_with(repo, "{ }", expression)
+    }
+
+    fn evaluate_with(repo: &TestRepo, arguments: &str, expression: &str) -> Result<Value, String> {
+        let expression = format!(
+            "let sources = import {}/.pnix {arguments}; in {expression}",
+            repo.url()
+        );
         nix::evaluate(&expression, &[], &[("experimental-features", "")])
             .map(|json| serde_json::from_str(&json).unwrap())
             .map_err(|error| error.join("\n"))
@@ -140,6 +148,127 @@ mod tests {
         let path = evaluate(&repo, "toString sources.file").unwrap();
         let path = path.as_str().unwrap();
         assert!(path.ends_with("-main...me-2Ffix.diff?raw=1"), "{path}");
+    }
+
+    const FAKE_NIXPKGS: &str = r#"
+        { system, config, overlays }:
+        {
+          applyPatches = arguments: {
+            overrideAttrs = change: {
+              outPath = builtins.toJSON (arguments // change { } // {
+                inherit system;
+                patches = map builtins.readFile arguments.patches;
+              });
+            };
+          };
+        }
+    "#;
+
+    fn repo_with_patches(test: &str) -> TestRepo {
+        let repo = TestRepo::new(test);
+        let write = |file: &str, content: &str| {
+            fs::write(Path::new(repo.url()).join(file), content).unwrap();
+        };
+        write("foot", "one\n");
+        repo.git(&["add", "foot"]);
+        repo.git(&["commit", "--quiet", "--message=foot"]);
+        write("first fix.patch", &diff("one", "two"));
+        write("second.diff", &diff("two", "three"));
+        fs::create_dir_all(Path::new(repo.url()).join("nixpkgs")).unwrap();
+        write("nixpkgs/default.nix", FAKE_NIXPKGS);
+        repo
+    }
+
+    fn diff(from: &str, to: &str) -> String {
+        format!("--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-{from}\n+{to}\n")
+    }
+
+    const PATCHED_PIN: &str = r#"pins.foot = {
+        source = ./.;
+        type = "git";
+        patches = [ (./. + "/first fix.patch") ./second.diff ];
+    };"#;
+
+    #[test]
+    fn patches_are_applied_like_the_lock_says() {
+        let repo = repo_with_patches("nix-patches");
+        let pins = format!("{PATCHED_PIN} pins.nixpkgs.source = ./nixpkgs;");
+        let locked = &lock(&repo, &pins).pins["foot"].locked;
+
+        let file = Path::new(repo.url()).join(LOCK);
+        let url = format!(r#""url": "file://{}/second.diff""#, repo.url());
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains(r#""path": "./second.diff""#));
+        fs::write(&file, text.replace(r#""path": "./second.diff""#, &url)).unwrap();
+
+        let arguments = evaluate_with(
+            &repo,
+            r#"{ system = "some-system"; }"#,
+            r#"
+            let arguments = builtins.unsafeDiscardStringContext sources.foot.outPath;
+            in removeAttrs (builtins.fromJSON arguments) [ "src" ]
+            "#,
+        );
+        assert_eq!(
+            arguments,
+            Ok(json!({
+                "name": "source",
+                "patches": [diff("one", "two"), diff("two", "three")],
+                "patchFlags": ["-p1", "--no-backup-if-mismatch"],
+                "outputHashMode": "recursive",
+                "outputHashAlgo": "sha256",
+                "outputHash": locked.patched_hash,
+                "allowSubstitutes": true,
+                "system": "some-system",
+            }))
+        );
+        assert_eq!(
+            evaluate(&repo, "sources.foot.narHash"),
+            Ok(json!(locked.patched_hash))
+        );
+    }
+
+    #[test]
+    fn all_follows_chooses_the_nixpkgs_for_patches() {
+        let repo = repo_with_patches("nix-patches-nixpkgs");
+        lock(
+            &repo,
+            &format!("{PATCHED_PIN} pins.unstable.source = ./nixpkgs;"),
+        );
+        let is_patched = |arguments: &str| {
+            evaluate_with(&repo, arguments, "sources.foot.outPath").map(|path| path.is_string())
+        };
+
+        assert_eq!(
+            is_patched(r#"{ allFollows.nixpkgs = "unstable"; }"#),
+            Ok(true)
+        );
+        let source = format!("{{ allFollows.nixpkgs = {}/nixpkgs; }}", repo.url());
+        assert_eq!(is_patched(&source), Ok(true));
+
+        let error = is_patched("{ }").unwrap_err();
+        assert!(error.contains("set `allFollows.nixpkgs`"), "{error}");
+        let unpatched = evaluate(&repo, "sources.unstable.outPath");
+        assert!(unpatched.is_ok(), "{unpatched:?}");
+    }
+
+    #[test]
+    fn a_changed_patch_file_is_an_error() {
+        let repo = repo_with_patches("nix-patches-changed");
+        let pins = format!("{PATCHED_PIN} pins.nixpkgs.source = ./nixpkgs;");
+        lock(&repo, &pins);
+        assert!(evaluate(&repo, "sources.foot.outPath").is_ok());
+
+        fs::write(
+            Path::new(repo.url()).join("second.diff"),
+            diff("two", "four"),
+        )
+        .unwrap();
+        let error = evaluate(&repo, "sources.foot.outPath").unwrap_err();
+        assert!(
+            error.contains("`./second.diff` was changed, run `pnix update`"),
+            "{error}"
+        );
     }
 
     #[test]
