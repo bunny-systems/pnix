@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::apply::patched_hash;
 use crate::declaration::Declaration;
 use crate::download::{Downloaded, download};
 use crate::found::{Fetcher, Found};
-use crate::patch::LockedPatch;
+use crate::patch::{LockedPatch, ReadyPatch};
 use crate::pin::Pin;
 
 const FORMAT: u32 = 1;
@@ -27,6 +28,7 @@ pub(crate) struct LockEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Locked {
     pub(crate) fetch: Fetch,
     pub(crate) commit: Option<String>,
@@ -34,6 +36,7 @@ pub(crate) struct Locked {
     pub(crate) date: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) patches: Vec<LockedPatch>,
+    pub(crate) patched_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,34 +109,57 @@ impl LockEntry {
         let same_commit = old
             .map(|old| &old.locked)
             .filter(|old| commit.is_some() && old.fetch.fetcher == stored_fetcher);
-        let (hash, date) = match same_commit {
-            Some(old) => (old.fetch.hash.clone(), old.date),
+        let (hash, date, path) = match same_commit {
+            Some(old) => (old.fetch.hash.clone(), old.date, None),
             None => match download(&fetcher)? {
-                Some(Downloaded { hash, date, .. }) => (Some(hash), date),
-                None => (None, None),
+                Some(Downloaded { hash, date, path }) => (Some(hash), date, Some(path)),
+                None => (None, None, None),
             },
         };
+        let fetch = Fetch {
+            fetcher: stored_fetcher,
+            hash,
+        };
 
-        let patches = pin
+        let ready: Vec<ReadyPatch> = pin
             .patches
             .iter()
             .map(|patch| patch.lock(project))
             .collect::<Result<_, _>>()?;
+        let patches: Vec<LockedPatch> = ready.iter().map(|patch| patch.locked.clone()).collect();
+        let same_patches = old
+            .map(|old| &old.locked)
+            .filter(|old| old.fetch == fetch && old.patches == patches);
+        let patched_hash = match same_patches {
+            _ if patches.is_empty() => None,
+            Some(old) => old.patched_hash.clone(),
+            None => {
+                let source = match path {
+                    Some(path) => path,
+                    None => downloaded_path(&fetcher)?,
+                };
+                Some(patched_hash(&source, &ready)?)
+            }
+        };
 
         Ok(LockEntry {
             declaration: declaration_in(project, declaration),
             locked: Locked {
-                fetch: Fetch {
-                    fetcher: stored_fetcher,
-                    hash,
-                },
+                fetch,
                 commit,
                 version,
                 date,
                 patches,
+                patched_hash,
             },
         })
     }
+}
+
+fn downloaded_path(fetcher: &Fetcher) -> Result<PathBuf, String> {
+    download(fetcher)?
+        .map(|downloaded| downloaded.path)
+        .ok_or_else(|| "there is no source to patch".to_owned())
 }
 
 pub(crate) fn declaration_in(project: &Path, declaration: &Declaration) -> Declaration {
@@ -235,6 +261,7 @@ mod tests {
                 version: None,
                 date: Some(1_797_460_341),
                 patches: vec![],
+                patched_hash: None,
             },
         };
         Lock::new(BTreeMap::from([("river".to_owned(), entry)]))
@@ -251,6 +278,10 @@ mod tests {
         let project = Path::new(repo.url());
         let diff = "--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-one\n+two\n";
         fs::write(project.join("fix.patch"), diff).unwrap();
+        fs::write(project.join("foot"), "one\n").unwrap();
+        repo.git(&["add", "foot"]);
+        repo.git(&["commit", "--quiet", "--message=foot"]);
+        repo.git(&["tag", "v1.1"]);
         fs::write(
             project.join("pins.nix"),
             r#"{
@@ -284,7 +315,9 @@ mod tests {
             }
         );
         assert_eq!(release.locked.commit, Some(repo.commit()));
-        assert_eq!(release.locked.version.as_deref(), Some("1.0"));
+        assert_eq!(release.locked.version.as_deref(), Some("1.1"));
+        assert!(release.locked.patched_hash.is_some());
+        assert_ne!(release.locked.patched_hash, release.locked.fetch.hash);
         assert!(release.locked.fetch.hash.is_some());
         assert!(release.locked.date.is_some());
         assert!(matches!(
@@ -309,6 +342,7 @@ mod tests {
                     version: None,
                     date: None,
                     patches: vec![],
+                    patched_hash: None,
                 }
             );
         }

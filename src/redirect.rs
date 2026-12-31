@@ -1,5 +1,7 @@
 use std::process::Command;
 
+use crate::program::run;
+
 const MOST_REDIRECTS: usize = 10;
 
 pub(crate) fn lasting_url(declared: &str) -> Result<String, String> {
@@ -19,19 +21,11 @@ pub(crate) fn lasting_url(declared: &str) -> Result<String, String> {
 }
 
 fn next_url(url: &str) -> Result<Option<String>, String> {
-    let output = Command::new("curl")
+    let next = run(Command::new("curl")
         .args(["--silent", "--show-error", "--head", "--no-location"])
         .args(["--globoff", "--max-time", "60", "--output", "/dev/null"])
-        .args(["--write-out", "%{redirect_url}", "--url", url])
-        .output()
-        .map_err(|error| format!("could not run `curl`: {error}"))?;
-
-    if output.status.success() {
-        let next = String::from_utf8_lossy(&output.stdout).into_owned();
-        Ok(Some(next).filter(|next| !next.is_empty()))
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-    }
+        .args(["--write-out", "%{redirect_url}", "--url", url]))?;
+    Ok(Some(next).filter(|next| !next.is_empty()))
 }
 
 #[cfg(test)]

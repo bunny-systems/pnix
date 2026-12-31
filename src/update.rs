@@ -313,6 +313,44 @@ mod tests {
     }
 
     #[test]
+    fn a_patched_source_is_only_built_again_when_something_changed() {
+        let repo = TestRepo::new("update-patches");
+        let project = Path::new(repo.url());
+        let write = |file: &str, content: &str| fs::write(project.join(file), content).unwrap();
+        let diff = |to: &str| format!("--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-one\n+{to}\n");
+        write("foot", "one\n");
+        repo.git(&["add", "foot"]);
+        repo.git(&["commit", "--quiet", "--message=foot"]);
+        write("fix.patch", &diff("two"));
+
+        let patched = r#"pins.foot = { source = ./.; type = "git"; patches = [ ./fix.patch ]; };"#;
+        let mut old = run(&repo, patched, &empty_lock(), false).unwrap().lock;
+        let marked = Some("sha256-from-the-lock".to_owned());
+        old.pins.get_mut("foot").unwrap().locked.patched_hash = marked.clone();
+        let hash_after = |old: &Lock| {
+            let update = run(&repo, patched, old, false).unwrap();
+            update.lock.pins["foot"].locked.patched_hash.clone()
+        };
+        assert_eq!(hash_after(&old), marked);
+
+        write("fix.patch", &diff("three"));
+        assert_ne!(hash_after(&old), marked);
+
+        write("fix.patch", &diff("two"));
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=newer"]);
+        assert_ne!(hash_after(&old), marked);
+
+        write("foot", "changed\n");
+        repo.git(&["commit", "--quiet", "--all", "--message=unfit"]);
+        let failed = run(&repo, patched, &old, false).unwrap();
+        assert_eq!(failed.lock, old);
+        assert!(matches!(
+            &failed.outcomes["foot"],
+            Outcome::Failed(error) if error.contains("`./fix.patch` does not fit")
+        ));
+    }
+
+    #[test]
     fn every_item_runs_and_several_run_at_once() {
         let everyone_started = Barrier::new(AT_ONCE);
         let items: Vec<usize> = (0..AT_ONCE * 3).collect();
@@ -338,6 +376,7 @@ mod tests {
                 version: None,
                 date: None,
                 patches: vec![],
+                patched_hash: None,
             },
         });
         let new = serde_json::from_str(new).unwrap();

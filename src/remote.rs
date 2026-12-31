@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::process::{self, Command};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{env, fs};
+use std::process::Command;
+
+use crate::program::run;
+use crate::temp_folder::TempFolder;
 
 pub(crate) fn list_refs(arguments: &[&str]) -> Result<BTreeMap<String, String>, String> {
     let output = git(Command::new("git").arg("ls-remote").args(arguments))?;
@@ -11,8 +11,15 @@ pub(crate) fn list_refs(arguments: &[&str]) -> Result<BTreeMap<String, String>, 
 
 // `git ls-remote` would download every ref just to find `HEAD`, 15 s for nixpkgs.
 pub(crate) fn default_commit(url: &str) -> Result<String, String> {
-    let repo = EmptyRepo::new()?;
-    git(repo.command().args([
+    let temp = TempFolder::new()?;
+    let in_temp = |arguments: &[&str]| {
+        git(Command::new("git")
+            .arg("-C")
+            .arg(temp.path())
+            .args(arguments))
+    };
+    in_temp(&["init", "--quiet", "--bare"])?;
+    in_temp(&[
         "fetch",
         "--quiet",
         "--no-tags",
@@ -21,52 +28,13 @@ pub(crate) fn default_commit(url: &str) -> Result<String, String> {
         "--",
         url,
         "HEAD",
-    ]))?;
-    let commit = git(repo.command().args(["rev-parse", "FETCH_HEAD"]))?;
+    ])?;
+    let commit = in_temp(&["rev-parse", "FETCH_HEAD"])?;
     Ok(commit.trim().to_owned())
 }
 
-struct EmptyRepo {
-    folder: PathBuf,
-}
-
-impl EmptyRepo {
-    fn new() -> Result<EmptyRepo, String> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let folder = env::temp_dir().join(format!("pnix-{}-{number}", process::id()));
-        let repo = EmptyRepo { folder };
-        git(Command::new("git")
-            .args(["init", "--quiet", "--bare", "--"])
-            .arg(&repo.folder))?;
-        Ok(repo)
-    }
-
-    fn command(&self) -> Command {
-        let mut command = Command::new("git");
-        command.arg("--git-dir").arg(&self.folder);
-        command
-    }
-}
-
-impl Drop for EmptyRepo {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
-    }
-}
-
 fn git(command: &mut Command) -> Result<String, String> {
-    let output = command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|error| format!("could not run `git`: {error}"))?;
-
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-    }
+    run(command.env("GIT_TERMINAL_PROMPT", "0"))
 }
 
 pub(crate) fn list_tags(url: &str) -> Result<BTreeMap<String, String>, String> {

@@ -2,6 +2,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 
+use crate::program::run;
+
 pub(crate) fn evaluate(
     expression: &str,
     arguments: &[(&str, &OsStr)],
@@ -17,29 +19,23 @@ pub(crate) fn evaluate(
         command.args(["--argstr", name]).arg(value);
     }
 
-    run(&mut command)
+    run(&mut command).map_err(|stderr| last_error(&stderr))
 }
 
 pub(crate) fn hash_file(file: &Path) -> Result<String, String> {
-    let mut command = Command::new("nix-hash");
-    command
-        .args(["--type", "sha256", "--flat", "--sri"])
-        .arg(file);
-    run(&mut command)
-        .map(|hash| hash.trim().to_owned())
-        .map_err(|error| error.join("\n"))
+    hash(file, &["--flat"])
 }
 
-fn run(command: &mut Command) -> Result<String, Vec<String>> {
-    let output = command.output().map_err(|error| {
-        let program = command.get_program().display();
-        vec![format!("could not run `{program}`: {error}")]
-    })?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(last_error(&String::from_utf8_lossy(&output.stderr)))
-    }
+pub(crate) fn hash_folder(folder: &Path) -> Result<String, String> {
+    hash(folder, &[])
+}
+
+fn hash(path: &Path, arguments: &[&str]) -> Result<String, String> {
+    let hash = run(Command::new("nix-hash")
+        .args(["--type", "sha256", "--sri"])
+        .args(arguments)
+        .arg(path))?;
+    Ok(hash.trim().to_owned())
 }
 
 fn last_error(stderr: &str) -> Vec<String> {

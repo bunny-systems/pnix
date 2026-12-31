@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::download::download;
+use crate::download::{Downloaded, download};
 use crate::found::Fetcher;
 use crate::lock::path_in;
 use crate::nix::hash_file;
@@ -22,28 +22,40 @@ pub(crate) enum LockedPatch {
     File { path: String, hash: String },
 }
 
-impl Patch {
-    pub(crate) fn lock(&self, project: &Path) -> Result<LockedPatch, String> {
+impl LockedPatch {
+    pub(crate) fn name(&self) -> &str {
         match self {
+            LockedPatch::Url { url, .. } => url,
+            LockedPatch::File { path, .. } => path,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ReadyPatch {
+    pub(crate) locked: LockedPatch,
+    pub(crate) file: PathBuf,
+}
+
+impl Patch {
+    pub(crate) fn lock(&self, project: &Path) -> Result<ReadyPatch, String> {
+        let (locked, file) = match self {
             Patch::Url(url) => {
                 let url = url.clone();
-                let downloaded = download(&Fetcher::FetchUrl { url: url.clone() })?
-                    .ok_or_else(|| format!("patch `{url}` was not downloaded"))?;
-                check_diff(&url, &downloaded.path)?;
-                Ok(LockedPatch::Url {
-                    url,
-                    hash: downloaded.hash,
-                })
+                let Downloaded { path, hash, .. } =
+                    download(&Fetcher::FetchUrl { url: url.clone() })?
+                        .ok_or_else(|| format!("patch `{url}` was not downloaded"))?;
+                (LockedPatch::Url { url, hash }, path)
             }
             Patch::File(file) => {
                 let path = path_in(project, &file.to_string_lossy());
-                check_diff(&path, file)?;
-                Ok(LockedPatch::File {
-                    path,
-                    hash: hash_file(file)?,
-                })
+                let hash = hash_file(file)
+                    .map_err(|error| format!("could not read patch `{path}`: {error}"))?;
+                (LockedPatch::File { path, hash }, file.clone())
             }
-        }
+        };
+        check_diff(locked.name(), &file)?;
+        Ok(ReadyPatch { locked, file })
     }
 
     pub(crate) fn check(text: &str, problems: &mut Vec<String>) -> Option<Patch> {
@@ -96,20 +108,21 @@ mod tests {
     fn a_patch_is_locked_with_its_hash() {
         let repo = TestRepo::new("patch");
         let project = Path::new(repo.url());
+        let locked = |patch: &Patch| patch.lock(project).map(|ready| ready.locked);
         let file = project.join("my fix.patch");
         fs::write(&file, DIFF).unwrap();
         fs::write(project.join("12.diff"), DIFF).unwrap();
         let url = format!("file://{}/12.diff", repo.url());
 
         assert_eq!(
-            Patch::File(file).lock(project),
+            locked(&Patch::File(file)),
             Ok(LockedPatch::File {
                 path: "./my fix.patch".to_owned(),
                 hash: DIFF_HASH.to_owned(),
             })
         );
         assert_eq!(
-            Patch::Url(url.clone()).lock(project),
+            locked(&Patch::Url(url.clone())),
             Ok(LockedPatch::Url {
                 url,
                 hash: DIFF_HASH.to_owned(),
@@ -121,6 +134,7 @@ mod tests {
     fn a_patch_without_a_diff_is_an_error() {
         let repo = TestRepo::new("patch-content");
         let project = Path::new(repo.url());
+        let locked = |patch: &Patch| patch.lock(project).map(|ready| ready.locked);
         let file = project.join("fix.patch");
         for (content, error) in [
             ("", "patch `./fix.patch` is empty"),
@@ -131,10 +145,7 @@ mod tests {
             ),
         ] {
             fs::write(&file, content).unwrap();
-            assert_eq!(
-                Patch::File(file.clone()).lock(project),
-                Err(error.to_owned())
-            );
+            assert_eq!(locked(&Patch::File(file.clone())), Err(error.to_owned()));
         }
         let missing = Patch::File(project.join("nope.patch")).lock(project);
         assert!(missing.unwrap_err().contains("`./nope.patch`"));

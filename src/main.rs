@@ -1,5 +1,6 @@
 #![expect(dead_code)]
 
+mod apply;
 mod check;
 mod collect;
 mod declaration;
@@ -11,10 +12,12 @@ mod lock;
 mod nix;
 mod patch;
 mod pin;
+mod program;
 mod redirect;
 mod release;
 mod remote;
 mod source_type;
+mod temp_folder;
 #[cfg(test)]
 mod test_repo;
 #[cfg(test)]
