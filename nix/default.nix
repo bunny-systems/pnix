@@ -15,6 +15,7 @@ let
       ;
   };
   toSource = import ./eval/source.nix;
+  overrides = import ./eval/override.nix lock.pins;
   loadFlake = import ./eval/flake-lock.nix { inherit fetch; };
   followsOf = import ./eval/follows.nix { inherit allFollows sources; };
 
@@ -22,7 +23,7 @@ let
     name:
     { declaration, locked }:
     let
-      source = toSource locked (applyPatches locked (fetch locked.fetch));
+      source = overrides.${name} or (toSource locked (applyPatches locked (fetch locked.fetch)));
       folder = if declaration ? dir then source.outPath + "/${declaration.dir}" else source.outPath;
       isFlake = declaration.flake or (builtins.pathExists (folder + "/flake.nix"));
     in

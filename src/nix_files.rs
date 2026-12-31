@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-const FILES: [(&str, &str); 10] = [
+const FILES: [(&str, &str); 11] = [
     ("default.nix", include_str!("../nix/default.nix")),
     ("eval/date.nix", include_str!("../nix/eval/date.nix")),
     ("eval/fetch.nix", include_str!("../nix/eval/fetch.nix")),
@@ -16,6 +16,10 @@ const FILES: [(&str, &str); 10] = [
     ),
     ("eval/follows.nix", include_str!("../nix/eval/follows.nix")),
     ("eval/lock.nix", include_str!("../nix/eval/lock.nix")),
+    (
+        "eval/override.nix",
+        include_str!("../nix/eval/override.nix"),
+    ),
     ("eval/patch.nix", include_str!("../nix/eval/patch.nix")),
     ("eval/source.nix", include_str!("../nix/eval/source.nix")),
 ];
@@ -35,6 +39,7 @@ pub(crate) fn write(folder: &Path) -> Result<(), String> {
 mod tests {
     use crate::temp_folder::TempFolder;
     use std::collections::BTreeMap;
+    use std::process::Command;
 
     use serde_json::{Value, json};
 
@@ -652,6 +657,120 @@ mod tests {
         .unwrap_err();
         assert!(
             error.contains("an input of `foot` follows `part`, which does not exist"),
+            "{error}"
+        );
+    }
+
+    // Nix reads the variable itself, so it needs its own process.
+    fn with_variables(
+        repo: &TestRepo,
+        variables: &[(&str, &str)],
+        expression: &str,
+    ) -> (Result<Value, String>, String) {
+        let output = Command::new("nix-instantiate")
+            .args(["--eval", "--strict", "--json", "--read-write-mode"])
+            .args(["--option", "experimental-features", ""])
+            .arg("--expr")
+            .arg(format!(
+                "let sources = import {}/.pnix {{ }}; in {expression}",
+                repo.url()
+            ))
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        let messages = String::from_utf8(output.stderr).unwrap();
+        let result = serde_json::from_slice(&output.stdout).map_err(|_| messages.clone());
+        (result, messages)
+    }
+
+    fn overridden(repo: &TestRepo, overrides: &str, expression: &str) -> Result<Value, String> {
+        with_variables(repo, &[("PNIX_OVERRIDES", overrides)], expression).0
+    }
+
+    #[test]
+    fn an_override_replaces_a_pin_for_one_run() {
+        let repo = repo_with_flakes("nix-override");
+        lock(
+            &repo,
+            &format!(r#"{FLAKE_PINS} pins.foot = {{ source = ./foot; follows.pkgs = "new"; }};"#),
+        );
+        let folder = format!("{}/other", repo.url());
+        let place = "baseNameOf (toString sources.foot.inputs.pkgs.outPath)";
+
+        let (result, messages) = with_variables(
+            &repo,
+            &[("PNIX_OVERRIDES", &format!("new={folder}"))],
+            place,
+        );
+        assert_eq!(result, Ok(json!("other")));
+        let line = format!("pnix: `new` is overridden for this run: {folder}");
+        assert_eq!(messages.matches(&line).count(), 1, "{messages}");
+
+        let home = [("PNIX_OVERRIDES", "new=~/other , "), ("HOME", repo.url())];
+        assert_eq!(with_variables(&repo, &home, place).0, Ok(json!("other")));
+
+        let (result, messages) = with_variables(&repo, &[], place);
+        assert_eq!(result, Ok(json!("new")));
+        assert!(!messages.contains("overridden"), "{messages}");
+    }
+
+    #[test]
+    fn an_override_can_be_a_branch_or_a_commit() {
+        let repo = repo_with_patches("nix-override-repo");
+        let pins = format!("{PATCHED_PIN} pins.nixpkgs.source = ./nixpkgs;");
+        lock(&repo, &pins);
+        let first = repo.commit();
+        repo.git(&["checkout", "--quiet", "-b", "mine"]);
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=mine"]);
+        let mine = repo.commit();
+        repo.git(&["checkout", "--quiet", "-"]);
+
+        let commit = |reference: &str| {
+            let overrides = format!("foot=file://{}{reference}", repo.url());
+            overridden(&repo, &overrides, "sources.foot.rev")
+        };
+        assert_eq!(commit(""), Ok(json!(first)));
+        assert_eq!(commit("#mine"), Ok(json!(mine)));
+        assert_eq!(commit(&format!("#{mine}")), Ok(json!(mine)));
+
+        let overrides = format!("foot={}", repo.url());
+        let (result, messages) = with_variables(
+            &repo,
+            &[("PNIX_OVERRIDES", &overrides)],
+            "builtins.attrNames sources.foot",
+        );
+        assert_eq!(result, Ok(json!(["outPath"])));
+        assert!(
+            messages.contains("its 2 patches are not applied"),
+            "{messages}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_override_is_an_error() {
+        let repo = repo_with_flakes("nix-override-wrong");
+        lock(&repo, FLAKE_PINS);
+        let message = |overrides: &str| {
+            let error = overridden(&repo, overrides, "sources.other.outPath").unwrap_err();
+            let (_, message) = error.split_once("error: ").unwrap();
+            message.rsplit("error: ").next().unwrap().trim().to_owned()
+        };
+
+        assert!(
+            message("nwe=/tmp").contains("`nwe` is not a pin, the pins are: new, other, unlocked")
+        );
+        assert!(message("new").contains("`new` has to look like `pin=folder`"));
+        assert!(message("new=other").contains("`other` has to be a folder that starts with"));
+        assert!(message("new=/does/not/exist").contains("`/does/not/exist` does not exist"));
+
+        let (result, _) = with_variables(
+            &repo,
+            &[("PNIX_OVERRIDE", "new=/tmp")],
+            "sources.other.outPath",
+        );
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("`PNIX_OVERRIDE` is set, but pnix reads `PNIX_OVERRIDES`"),
             "{error}"
         );
     }
