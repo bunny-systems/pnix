@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use crate::found::Fetcher;
 use crate::nix;
@@ -13,26 +12,15 @@ pub(crate) struct Downloaded {
 }
 
 pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> {
-    let (kind, arguments) = match fetcher {
-        Fetcher::FetchTarball { url } => ("fetchTarball", json!({ "url": url })),
-        Fetcher::FetchUrl { url } => ("fetchurl", json!({ "url": url })),
-        Fetcher::FetchGit {
-            url,
-            commit,
-            submodules,
-        } => (
-            "fetchGit",
-            json!({ "url": url, "rev": commit, "submodules": submodules }),
-        ),
-        Fetcher::Path { .. } => return Ok(None),
-    };
+    if matches!(fetcher, Fetcher::Path { .. }) {
+        return Ok(None);
+    }
 
+    let fetcher_text = serde_json::to_string(fetcher)
+        .map_err(|error| format!("could not pass the source to Nix: {error}"))?;
     let answer = nix::evaluate(
         DOWNLOAD_NIX,
-        &[
-            ("kind", kind.as_ref()),
-            ("arguments", arguments.to_string().as_ref()),
-        ],
+        &[("fetcher", fetcher_text.as_ref())],
         &[
             ("experimental-features", "fetch-tree"),
             ("tarball-ttl", "0"),

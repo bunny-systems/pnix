@@ -7,6 +7,7 @@ mod discover;
 mod download;
 mod found;
 mod hosts;
+mod lock;
 mod nix;
 mod patch;
 mod pin;

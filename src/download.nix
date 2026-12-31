@@ -1,6 +1,7 @@
-{ kind, arguments }:
+{ fetcher }:
 let
-  given = builtins.fromJSON arguments;
+  inherit (builtins.fromJSON fetcher) kind;
+  arguments = removeAttrs (builtins.fromJSON fetcher) [ "kind" ];
   sourceOf = source: {
     path = source.outPath;
     hash = source.narHash;
@@ -8,10 +9,10 @@ let
   };
 in
 {
-  fetchTarball = sourceOf (builtins.fetchTree (given // { type = "tarball"; }));
-  fetchGit = sourceOf (builtins.fetchGit given);
+  fetchTarball = sourceOf (builtins.fetchTree (arguments // { type = "tarball"; }));
+  fetchGit = sourceOf (builtins.fetchGit arguments);
   fetchurl = rec {
-    path = builtins.fetchurl given.url;
+    path = builtins.fetchurl arguments.url;
     hash = builtins.convertHash {
       hash = builtins.hashFile "sha256" path;
       hashAlgo = "sha256";
