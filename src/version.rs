@@ -143,10 +143,60 @@ impl Version {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct TaggedVersion {
     version: Version,
     prerelease: Option<String>,
+}
+
+impl Ord for TaggedVersion {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.version
+            .cmp(&other.version)
+            .then_with(|| match (&self.prerelease, &other.prerelease) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(own), Some(other)) => words_and_numbers(own).cmp(&words_and_numbers(other)),
+            })
+    }
+}
+
+impl PartialOrd for TaggedVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for TaggedVersion {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for TaggedVersion {}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum WordOrNumber {
+    Number(u64),
+    Word(String),
+}
+
+fn words_and_numbers(prerelease: &str) -> Vec<WordOrNumber> {
+    prerelease
+        .split(|c: char| !c.is_alphanumeric())
+        .flat_map(|part| {
+            part.as_bytes()
+                .chunk_by(|left, right| left.is_ascii_digit() == right.is_ascii_digit())
+        })
+        .map(|piece| {
+            let piece = String::from_utf8_lossy(piece);
+            match piece.parse() {
+                Ok(number) => WordOrNumber::Number(number),
+                Err(_) => WordOrNumber::Word(piece.to_lowercase()),
+            }
+        })
+        .collect()
 }
 
 impl TaggedVersion {
@@ -309,5 +359,37 @@ mod tests {
         for text in ["", "latest", "nixos-24.05", "v1.2.3", ".5", "1..2"] {
             assert_eq!(TaggedVersion::parse(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn tags_are_ordered_from_old_to_new() {
+        let oldest_first = [
+            "1.3.0",
+            "1.4.0-alpha",
+            "1.4.0-beta",
+            "1.4.0-beta.4",
+            "1.4.0-RC1",
+            "1.4.0-rc2",
+            "1.4.0-rc.10",
+            "1.4.0",
+            "1.10.0-rc1",
+            "1.10.0",
+        ];
+        for pair in oldest_first.windows(2) {
+            let [older, newer] = [pair[0], pair[1]].map(|text| TaggedVersion::parse(text).unwrap());
+            assert!(
+                older < newer,
+                "{} should be older than {}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn the_spelling_of_a_prerelease_does_not_matter() {
+        let parse = |text| TaggedVersion::parse(text).unwrap();
+        assert_eq!(parse("1.4.0-rc1"), parse("1.4rc.1"));
+        assert_ne!(parse("1.4.0-rc1"), parse("1.4.0"));
     }
 }
