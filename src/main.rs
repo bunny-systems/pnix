@@ -10,11 +10,14 @@ mod hosts;
 mod nix;
 mod patch;
 mod pin;
+mod redirect;
 mod release;
 mod remote;
 mod source_type;
 #[cfg(test)]
 mod test_repo;
+#[cfg(test)]
+mod test_server;
 mod version;
 
 fn main() {

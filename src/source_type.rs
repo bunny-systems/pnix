@@ -151,6 +151,7 @@ fn ends_with_any(source: &str, endings: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::found::Fetcher;
+    use crate::test_server::TestServer;
     use std::path::PathBuf;
 
     use super::git::Pick;
@@ -305,35 +306,37 @@ mod tests {
     }
 
     #[test]
-    fn without_a_version_there_is_nothing_to_look_up() {
-        for (declaration, fetcher) in [
-            (
-                r#"{ "source": "https://example.org/foot.zip" }"#,
-                Fetcher::FetchTarball {
-                    url: "https://example.org/foot.zip".to_owned(),
-                },
-            ),
-            (
-                r#"{ "source": "https://example.org/foot.ini", "type": "file" }"#,
-                Fetcher::FetchUrl {
-                    url: "https://example.org/foot.ini".to_owned(),
-                },
-            ),
-            (
-                r#"{ "source": "/home/me/foot" }"#,
-                Fetcher::Path {
-                    path: "/home/me/foot".into(),
-                },
-            ),
+    fn a_url_is_looked_up_by_following_its_redirects() {
+        let server = TestServer::new(&[("/latest.zip", "/foot-1.zip")]);
+        let source = server.url("/latest.zip");
+        let url = server.url("/foot-1.zip");
+        for (r#type, fetcher) in [
+            ("archive", Fetcher::FetchTarball { url: url.clone() }),
+            ("file", Fetcher::FetchUrl { url }),
         ] {
-            assert_eq!(
-                source_type(declaration).0.unwrap().look_up(),
-                Ok(Found {
-                    fetcher,
-                    commit: None,
-                    version: None,
-                })
-            );
+            let declaration = format!(r#"{{ "source": "{source}", "type": "{type}" }}"#);
+            assert_eq!(look_up(&declaration), Ok(without_commit(fetcher)));
+        }
+    }
+
+    #[test]
+    fn a_path_is_passed_on() {
+        let path = "/home/me/foot".into();
+        assert_eq!(
+            look_up(r#"{ "source": "/home/me/foot" }"#),
+            Ok(without_commit(Fetcher::Path { path }))
+        );
+    }
+
+    fn look_up(declaration: &str) -> Result<Found, String> {
+        source_type(declaration).0.unwrap().look_up()
+    }
+
+    fn without_commit(fetcher: Fetcher) -> Found {
+        Found {
+            fetcher,
+            commit: None,
+            version: None,
         }
     }
 }

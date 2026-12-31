@@ -1,6 +1,7 @@
 use super::{KnownType, SourceType, ends_with_any, is_web_url};
 use crate::declaration::Declaration;
 use crate::found::{Fetcher, Found};
+use crate::redirect::lasting_url;
 use crate::release::{Release, newest_url};
 
 const ENDINGS: [&str; 7] = [
@@ -17,7 +18,9 @@ impl Archive {
     pub(crate) fn look_up(&self) -> Result<Found, String> {
         let (url, version) = newest_url(&self.source, self.release.as_ref())?;
         Ok(Found {
-            fetcher: Fetcher::FetchTarball { url },
+            fetcher: Fetcher::FetchTarball {
+                url: lasting_url(&url)?,
+            },
             commit: None,
             version,
         })
