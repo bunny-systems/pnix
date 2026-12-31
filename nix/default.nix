@@ -16,6 +16,7 @@ let
   };
   toSource = import ./eval/source.nix;
   loadFlake = import ./eval/flake-lock.nix { inherit fetch; };
+  followsOf = import ./eval/follows.nix { inherit allFollows sources; };
 
   load =
     name:
@@ -25,6 +26,14 @@ let
       folder = if declaration ? dir then source.outPath + "/${declaration.dir}" else source.outPath;
       isFlake = declaration.flake or (builtins.pathExists (folder + "/flake.nix"));
     in
-    if isFlake then loadFlake { inherit name source folder; } else source;
+    if isFlake then
+      loadFlake {
+        inherit name source folder;
+        follows = followsOf declaration;
+      }
+    else
+      source;
+
+  sources = builtins.mapAttrs load lock.pins;
 in
-builtins.mapAttrs load lock.pins
+sources

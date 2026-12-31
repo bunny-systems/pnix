@@ -4,6 +4,7 @@
   name,
   source,
   folder,
+  follows,
 }:
 let
   callFlake = import ./flake.nix;
@@ -21,10 +22,18 @@ let
   # An input is the name of a node, or the path to it from the root, if it follows another input.
   nodeOf =
     input:
-    if builtins.isList input then
-      builtins.foldl' (node: next: nodeOf lock.nodes.${node}.inputs.${next}) lock.root input
-    else
-      input;
+    if builtins.isList input then builtins.foldl' step nodes.${lock.root} input else nodes.${input};
+  step =
+    node: input:
+    node.inputs.${input}
+      or (throw "pnix: an input of `${name}` follows `${input}`, which does not exist, set it with `follows`");
+
+  # What is followed is a finished source, but another input can follow the inputs in it.
+  asNode = result: {
+    inherit result;
+    inputs = builtins.mapAttrs (_: asNode) (result.inputs or { });
+  };
+  followed = builtins.mapAttrs (_: asNode) follows;
 
   fetchInput =
     inputName: original:
@@ -41,7 +50,7 @@ let
     let
       # Older versions of Nix wrote the date and the hash to `info`.
       locked = node.info or { } // node.locked;
-      parent = nodes.${nodeOf (node.parent or [ ])};
+      parent = nodeOf (node.parent or [ ]);
       fetched = fetchInput "${name}/${nodeName}" locked;
     in
     if nodeName == lock.root then
@@ -61,17 +70,25 @@ let
     nodeName: node:
     let
       placed = place nodeName node;
+      inputs = builtins.mapAttrs (input: target: followed.${input} or (nodeOf target)) (
+        node.inputs or { }
+      );
       flake = callFlake {
         name = if nodeName == lock.root then name else "${name}/${nodeName}";
         inherit (placed) source folder;
-        inputs = builtins.mapAttrs (_: input: nodes.${nodeOf input}.result) (node.inputs or { });
+        inherit follows;
+        inputs = builtins.mapAttrs (_: input: input.result) inputs;
       };
       plain = placed.source // {
         outPath = placed.folder;
         sourceInfo = placed.source;
       };
     in
-    placed // { result = if node.flake or true then flake else plain; };
+    placed
+    // {
+      inherit inputs;
+      result = if node.flake or true then flake else plain;
+    };
 
   nodes = builtins.mapAttrs load lock.nodes;
 in

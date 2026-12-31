@@ -4,6 +4,7 @@
   source,
   folder,
   inputs,
+  follows,
 }:
 let
   file = folder + "/flake.nix";
@@ -11,7 +12,10 @@ let
     if builtins.pathExists file then import file else throw "pnix: `${name}` has no `flake.nix`";
 
   declared = removeAttrs (builtins.functionArgs flake.outputs // flake.inputs or { }) [ "self" ];
-  missing = input: _: throw "pnix: the input `${input}` of `${name}` is not in its `flake.lock`";
+  missing =
+    input: _:
+    follows.${input}
+      or (throw "pnix: the input `${input}` of `${name}` is not in its `flake.lock`, set it with `follows`");
   allInputs = builtins.mapAttrs missing declared // inputs;
 
   outputs = flake.outputs (allInputs // { self = result; });

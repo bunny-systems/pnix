@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 10] = [
     ("default.nix", include_str!("../nix/default.nix")),
     ("eval/date.nix", include_str!("../nix/eval/date.nix")),
     ("eval/fetch.nix", include_str!("../nix/eval/fetch.nix")),
@@ -14,6 +14,7 @@ const FILES: [(&str, &str); 9] = [
         "eval/flake-lock.nix",
         include_str!("../nix/eval/flake-lock.nix"),
     ),
+    ("eval/follows.nix", include_str!("../nix/eval/follows.nix")),
     ("eval/lock.nix", include_str!("../nix/eval/lock.nix")),
     ("eval/patch.nix", include_str!("../nix/eval/patch.nix")),
     ("eval/source.nix", include_str!("../nix/eval/source.nix")),
@@ -511,6 +512,147 @@ mod tests {
         assert_eq!(
             url("sourcehut", ""),
             "https://git.sr.ht/a%2Fb/c/archive/d.tar.gz"
+        );
+    }
+
+    fn repo_with_flakes(test: &str) -> TestRepo {
+        let repo = TestRepo::new(test);
+        let node = |name: &str, inputs: Value| {
+            json!({
+                "inputs": inputs,
+                "parent": [],
+                "locked": { "type": "path", "path": format!("../{name}") },
+            })
+        };
+        let flake_lock = json!({ "version": 7, "root": "root", "nodes": {
+            "root": { "inputs": {
+                "pkgs": "old", "tool": "tool", "alias": ["tool", "pkgs"], "inner": ["pkgs", "part"],
+            } },
+            "tool": node("tool", json!({ "pkgs": "old", "lib": ["pkgs"] })),
+            "old": node("old", json!({ "part": "part" })),
+            "part": node("old-part", json!({})),
+        } });
+        let flake = "{ outputs = _: { }; }";
+        let new_lock = json!({ "version": 7, "root": "root", "nodes": {
+            "root": { "inputs": { "part": "part" } },
+            "part": node("new-part", json!({})),
+        } });
+        write_files(
+            Path::new(repo.url()),
+            &[
+                ("foot/flake.nix", flake),
+                ("foot/flake.lock", &flake_lock.to_string()),
+                ("tool/flake.nix", flake),
+                ("old/flake.nix", flake),
+                ("old-part/flake.nix", flake),
+                ("new-part/flake.nix", flake),
+                ("new/flake.nix", flake),
+                ("new/flake.lock", &new_lock.to_string()),
+                ("other/flake.nix", flake),
+                (
+                    "unlocked/flake.nix",
+                    "{ inputs.pkgs = { }; outputs = _: { }; }",
+                ),
+            ],
+        );
+        repo
+    }
+
+    const FLAKE_PINS: &str = r#"
+        pins.new.source = ./new;
+        pins.other.source = ./other;
+        pins.unlocked.source = ./unlocked;
+    "#;
+
+    // The folder that each input of `foot` comes from.
+    const PLACES: &str = r#"
+        let
+            folder = input: baseNameOf (toString input.outPath);
+            inherit (sources.foot) inputs;
+        in
+        map folder [
+            inputs.pkgs
+            inputs.tool.inputs.pkgs
+            inputs.tool.inputs.lib
+            inputs.alias
+            inputs.inner
+        ]
+    "#;
+
+    #[test]
+    fn follows_replaces_an_input_at_every_level() {
+        let repo = repo_with_flakes("nix-follows");
+        let places = |foot: &str, arguments: &str| {
+            lock(
+                &repo,
+                &format!("{FLAKE_PINS} pins.foot = {{ source = ./foot; {foot} }};"),
+            );
+            evaluate_with(&repo, arguments, PLACES)
+        };
+        let old = json!(["old", "old", "old", "old", "old-part"]);
+        let new = json!(["new", "new", "new", "new", "new-part"]);
+
+        assert_eq!(places("", "{ }"), Ok(old.clone()));
+        assert_eq!(
+            places("", r#"{ allFollows.pkgs = "new"; }"#),
+            Ok(new.clone())
+        );
+        assert_eq!(places(r#"follows.pkgs = "new";"#, "{ }"), Ok(new.clone()));
+        assert_eq!(
+            places(
+                r#"follows.pkgs = "new";"#,
+                r#"{ allFollows.pkgs = "other"; }"#
+            ),
+            Ok(new)
+        );
+        assert_eq!(
+            places(
+                r#"excludeFollows = [ "pkgs" ];"#,
+                r#"{ allFollows.pkgs = "new"; }"#
+            ),
+            Ok(old)
+        );
+    }
+
+    #[test]
+    fn follows_takes_sources_and_names_of_pins() {
+        let repo = repo_with_flakes("nix-follows-names");
+        lock(&repo, &format!("{FLAKE_PINS} pins.foot.source = ./foot;"));
+        let pkgs = |pin: &str, arguments: &str| {
+            let expression = format!("baseNameOf (toString sources.{pin}.inputs.pkgs.outPath)");
+            evaluate_with(&repo, arguments, &expression)
+        };
+
+        assert_eq!(
+            pkgs("foot", "{ allFollows.pkgs.outPath = /some/where; }"),
+            Ok(json!("where"))
+        );
+        assert_eq!(
+            pkgs("unlocked", r#"{ allFollows.pkgs = "new"; }"#),
+            Ok(json!("new"))
+        );
+        let error = pkgs("unlocked", "{ }").unwrap_err();
+        assert!(error.contains("set it with `follows`"), "{error}");
+        let error = pkgs("foot", r#"{ allFollows.pkgs = "nwe"; }"#).unwrap_err();
+        assert!(
+            error.contains("`allFollows.pkgs` names `nwe`, which is not a pin"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_input_that_follows_something_missing_is_an_error() {
+        let repo = repo_with_flakes("nix-follows-missing");
+        lock(&repo, &format!("{FLAKE_PINS} pins.foot.source = ./foot;"));
+        let error = evaluate_with(
+            &repo,
+            r#"{ allFollows.pkgs = "other"; }"#,
+            "sources.foot.inputs.inner.outPath",
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("an input of `foot` follows `part`, which does not exist"),
+            "{error}"
         );
     }
 }
