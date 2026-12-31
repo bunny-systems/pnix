@@ -7,6 +7,7 @@ use crate::download::{Downloaded, download};
 use crate::found::Fetcher;
 use crate::lock::path_in;
 use crate::nix::hash_file;
+use crate::pull_request::PullRequest;
 use crate::source_type::{is_local_path, is_web_url, quoted_path};
 
 #[derive(Debug, PartialEq)]
@@ -38,24 +39,32 @@ pub(crate) struct ReadyPatch {
 }
 
 impl Patch {
-    pub(crate) fn lock(&self, project: &Path) -> Result<ReadyPatch, String> {
-        let (locked, file) = match self {
+    pub(crate) fn lock(&self, old: &[LockedPatch], project: &Path) -> Result<ReadyPatch, String> {
+        match self {
             Patch::Url(url) => {
-                let url = url.clone();
                 let Downloaded { path, hash, .. } =
                     download(&Fetcher::FetchUrl { url: url.clone() })?
                         .ok_or_else(|| format!("patch `{url}` was not downloaded"))?;
-                (LockedPatch::Url { url, hash }, path)
+                check_diff(url, &path)?;
+                Ok(ReadyPatch {
+                    locked: LockedPatch::Url {
+                        url: locked_url(url, &hash, old),
+                        hash,
+                    },
+                    file: path,
+                })
             }
             Patch::File(file) => {
                 let path = path_in(project, &file.to_string_lossy());
                 let hash = hash_file(file)
                     .map_err(|error| format!("could not read patch `{path}`: {error}"))?;
-                (LockedPatch::File { path, hash }, file.clone())
+                check_diff(&path, file)?;
+                Ok(ReadyPatch {
+                    locked: LockedPatch::File { path, hash },
+                    file: file.clone(),
+                })
             }
-        };
-        check_diff(locked.name(), &file)?;
-        Ok(ReadyPatch { locked, file })
+        }
     }
 
     pub(crate) fn check(text: &str, problems: &mut Vec<String>) -> Option<Patch> {
@@ -73,6 +82,21 @@ impl Patch {
             None
         }
     }
+}
+
+fn locked_url(url: &str, hash: &str, old: &[LockedPatch]) -> String {
+    let Some(pull_request) = PullRequest::parse(url) else {
+        return url.to_owned();
+    };
+    let already_fixed = old.iter().find_map(|patch| match patch {
+        LockedPatch::Url { url, hash: old } if old == hash && pull_request.is_fixed_url(url) => {
+            Some(url.clone())
+        }
+        LockedPatch::Url { .. } | LockedPatch::File { .. } => None,
+    });
+    already_fixed
+        .or_else(|| pull_request.fixed_url(hash).ok().flatten())
+        .unwrap_or_else(|| url.to_owned())
 }
 
 fn check_diff(name: &str, file: &Path) -> Result<(), String> {
@@ -108,7 +132,7 @@ mod tests {
     fn a_patch_is_locked_with_its_hash() {
         let repo = TestRepo::new("patch");
         let project = Path::new(repo.url());
-        let locked = |patch: &Patch| patch.lock(project).map(|ready| ready.locked);
+        let locked = |patch: &Patch| patch.lock(&[], project).map(|ready| ready.locked);
         let file = project.join("my fix.patch");
         fs::write(&file, DIFF).unwrap();
         fs::write(project.join("12.diff"), DIFF).unwrap();
@@ -134,7 +158,7 @@ mod tests {
     fn a_patch_without_a_diff_is_an_error() {
         let repo = TestRepo::new("patch-content");
         let project = Path::new(repo.url());
-        let locked = |patch: &Patch| patch.lock(project).map(|ready| ready.locked);
+        let locked = |patch: &Patch| patch.lock(&[], project).map(|ready| ready.locked);
         let file = project.join("fix.patch");
         for (content, error) in [
             ("", "patch `./fix.patch` is empty"),
@@ -147,7 +171,7 @@ mod tests {
             fs::write(&file, content).unwrap();
             assert_eq!(locked(&Patch::File(file.clone())), Err(error.to_owned()));
         }
-        let missing = Patch::File(project.join("nope.patch")).lock(project);
+        let missing = Patch::File(project.join("nope.patch")).lock(&[], project);
         assert!(missing.unwrap_err().contains("`./nope.patch`"));
     }
 

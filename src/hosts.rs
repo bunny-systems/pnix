@@ -4,7 +4,7 @@ struct Host {
     archive_url: fn(repo: &str, commit: &str) -> String,
 }
 
-const HOSTS: [Host; 4] = [
+const HOSTS: [Host; 5] = [
     Host {
         name: "github.com",
         has_subgroups: false,
@@ -17,6 +17,11 @@ const HOSTS: [Host; 4] = [
     },
     Host {
         name: "git.sr.ht",
+        has_subgroups: false,
+        archive_url: common_archive_url,
+    },
+    Host {
+        name: "tangled.org",
         has_subgroups: false,
         archive_url: common_archive_url,
     },
@@ -85,6 +90,10 @@ mod tests {
             (
                 "https://git.sr.ht/~sircmpwn/scdoc",
                 "https://git.sr.ht/~sircmpwn/scdoc/archive/c0.tar.gz",
+            ),
+            (
+                "https://tangled.org/tangled.org/core",
+                "https://tangled.org/tangled.org/core/archive/c0.tar.gz",
             ),
             (
                 "https://gitlab.com/gitlab-org/cli",

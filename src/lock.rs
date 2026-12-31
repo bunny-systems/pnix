@@ -121,10 +121,11 @@ impl LockEntry {
             hash,
         };
 
+        let old_patches = old.map_or(&[][..], |old| &old.locked.patches);
         let ready: Vec<ReadyPatch> = pin
             .patches
             .iter()
-            .map(|patch| patch.lock(project))
+            .map(|patch| patch.lock(old_patches, project))
             .collect::<Result<_, _>>()?;
         let patches: Vec<LockedPatch> = ready.iter().map(|patch| patch.locked.clone()).collect();
         let same_patches = old

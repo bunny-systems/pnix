@@ -11,6 +11,14 @@ pub(crate) fn list_refs(arguments: &[&str]) -> Result<BTreeMap<String, String>, 
 
 // `git ls-remote` would download every ref just to find `HEAD`, 15 s for nixpkgs.
 pub(crate) fn default_commit(url: &str) -> Result<String, String> {
+    fetch_commit(url, "HEAD", 1, "FETCH_HEAD")
+}
+
+pub(crate) fn parent_commit(url: &str, commit: &str) -> Result<String, String> {
+    fetch_commit(url, commit, 2, "FETCH_HEAD^")
+}
+
+fn fetch_commit(url: &str, fetched: &str, depth: u32, wanted: &str) -> Result<String, String> {
     let temp = TempFolder::new()?;
     let in_temp = |arguments: &[&str]| {
         git(Command::new("git")
@@ -23,13 +31,13 @@ pub(crate) fn default_commit(url: &str) -> Result<String, String> {
         "fetch",
         "--quiet",
         "--no-tags",
-        "--depth=1",
+        &format!("--depth={depth}"),
         "--filter=tree:0",
         "--",
         url,
-        "HEAD",
+        fetched,
     ])?;
-    let commit = in_temp(&["rev-parse", "FETCH_HEAD"])?;
+    let commit = in_temp(&["rev-parse", "--verify", wanted])?;
     Ok(commit.trim().to_owned())
 }
 
@@ -122,6 +130,17 @@ mod tests {
         repo.git(&["commit", "--quiet", "--allow-empty", "--message=three"]);
         repo.git(&["checkout", "--quiet", "main"]);
         assert_eq!(default_commit(repo.url()), Ok(commit));
+    }
+
+    #[test]
+    fn the_parent_is_the_commit_before() {
+        let repo = TestRepo::new("parent-commit");
+        let parent = repo.commit();
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+        let commit = repo.commit();
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=three"]);
+        assert_eq!(parent_commit(repo.url(), &commit), Ok(parent.clone()));
+        assert!(parent_commit(repo.url(), &parent).is_err());
     }
 
     #[test]

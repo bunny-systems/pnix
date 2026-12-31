@@ -13,6 +13,7 @@ mod nix;
 mod patch;
 mod pin;
 mod program;
+mod pull_request;
 mod redirect;
 mod release;
 mod remote;
