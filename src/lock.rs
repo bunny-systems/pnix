@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::declaration::Declaration;
-use crate::found::Fetcher;
+use crate::download::{Downloaded, download};
+use crate::found::{Fetcher, Found};
+use crate::pin::Pin;
 
 const FORMAT: u32 = 1;
 
@@ -85,6 +87,74 @@ impl Lock {
     }
 }
 
+impl LockEntry {
+    pub(crate) fn create(
+        pin: &Pin,
+        declaration: &Declaration,
+        project: &Path,
+    ) -> Result<LockEntry, String> {
+        let Found {
+            fetcher,
+            commit,
+            version,
+        } = pin.source_type.look_up()?;
+        let (hash, date) = match download(&fetcher)? {
+            Some(Downloaded { hash, date }) => (Some(hash), date),
+            None => (None, None),
+        };
+
+        Ok(LockEntry {
+            declaration: declaration_in(project, declaration),
+            locked: Locked {
+                fetch: Fetch {
+                    fetcher: fetcher_in(project, fetcher),
+                    hash,
+                },
+                commit,
+                version,
+                date,
+            },
+        })
+    }
+}
+
+fn declaration_in(project: &Path, declaration: &Declaration) -> Declaration {
+    let shorten = |text: &String| path_in(project, text);
+    Declaration {
+        source: declaration.source.as_ref().map(shorten),
+        patches: declaration
+            .patches
+            .as_ref()
+            .map(|patches| patches.iter().map(shorten).collect()),
+        ..declaration.clone()
+    }
+}
+
+fn fetcher_in(project: &Path, fetcher: Fetcher) -> Fetcher {
+    match fetcher {
+        Fetcher::FetchGit {
+            url,
+            commit,
+            submodules,
+        } => Fetcher::FetchGit {
+            url: path_in(project, &url),
+            commit,
+            submodules,
+        },
+        Fetcher::Path { path } => Fetcher::Path {
+            path: path_in(project, &path.to_string_lossy()).into(),
+        },
+        Fetcher::FetchTarball { .. } | Fetcher::FetchUrl { .. } => fetcher,
+    }
+}
+
+fn path_in(project: &Path, text: &str) -> String {
+    match Path::new(text).strip_prefix(project) {
+        Ok(inside) => format!("./{}", inside.display()),
+        Err(_) => text.to_owned(),
+    }
+}
+
 fn without_nulls(value: Value) -> Value {
     match value {
         Value::Object(fields) => fields
@@ -104,6 +174,9 @@ mod tests {
     use std::process;
 
     use super::*;
+    use crate::check::check;
+    use crate::collect::collect;
+    use crate::test_repo::TestRepo;
 
     const RIVER: &str = r#"{
   "format": 1,
@@ -151,6 +224,68 @@ mod tests {
     #[test]
     fn only_what_is_known_is_written() {
         assert_eq!(river().to_text().unwrap(), RIVER);
+    }
+
+    #[test]
+    fn a_declared_pin_becomes_a_lock_entry() {
+        let repo = TestRepo::new("lock-entry");
+        let project = Path::new(repo.url());
+        fs::write(
+            project.join("pins.nix"),
+            r#"{
+                pins.release = { source = ./.; type = "git"; version = "^1"; patches = [ ./fix.patch ]; };
+                pins.folder.source = ./modules/foot;
+                pins.outside.source = /home/me/foot;
+            }"#,
+        )
+        .unwrap();
+
+        let collected = collect(project).unwrap().collected;
+        let pins = check(&collected).unwrap();
+        let entry = |name: &str| {
+            let pin = pins.iter().find(|pin| pin.name == name).unwrap();
+            let declared = collected.iter().find(|entry| entry.name == name).unwrap();
+            LockEntry::create(pin, &declared.declaration, project).unwrap()
+        };
+
+        let release = entry("release");
+        assert_eq!(release.declaration.source.as_deref(), Some("./"));
+        assert_eq!(
+            release.declaration.patches,
+            Some(vec!["./fix.patch".to_owned()])
+        );
+        assert_eq!(
+            release.locked.fetch.fetcher,
+            Fetcher::FetchGit {
+                url: "./".to_owned(),
+                commit: repo.commit(),
+                submodules: false,
+            }
+        );
+        assert_eq!(release.locked.commit, Some(repo.commit()));
+        assert_eq!(release.locked.version.as_deref(), Some("1.0"));
+        assert!(release.locked.fetch.hash.is_some());
+        assert!(release.locked.date.is_some());
+
+        for (name, path) in [("folder", "./modules/foot"), ("outside", "/home/me/foot")] {
+            let LockEntry {
+                declaration,
+                locked,
+            } = entry(name);
+            assert_eq!(declaration.source.as_deref(), Some(path));
+            assert_eq!(
+                locked,
+                Locked {
+                    fetch: Fetch {
+                        fetcher: Fetcher::Path { path: path.into() },
+                        hash: None,
+                    },
+                    commit: None,
+                    version: None,
+                    date: None,
+                }
+            );
+        }
     }
 
     #[test]
