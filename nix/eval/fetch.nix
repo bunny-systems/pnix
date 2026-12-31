@@ -6,7 +6,7 @@ let
   localUrl = url: if isRelative url then toString (localPath url) else url;
 
   # Before 2.20, Nix only finds commits of the default branch. Lix calls itself 2.18.
-  needsAllRefs = builtins.compareVersions builtins.nixVersion "2.20" < 0;
+  isBefore220 = builtins.compareVersions builtins.nixVersion "2.20" < 0;
 
   fileName =
     url:
@@ -38,12 +38,32 @@ let
         submodules,
         hash,
         ...
-      }:
-      (builtins.fetchGit {
-        inherit rev submodules;
-        url = localUrl url;
-        narHash = hash;
-        allRefs = needsAllRefs;
+      }@fetch:
+      (builtins.fetchGit (
+        {
+          inherit rev submodules;
+          url = localUrl url;
+          narHash = hash;
+          allRefs = isBefore220;
+        }
+        // (if isBefore220 then { } else builtins.intersectAttrs { exportIgnore = null; } fetch)
+      )).outPath;
+
+    # The hash of a file as a store path, which `builtins.fetchurl` does not accept.
+    fetchFile =
+      { url, hash, ... }:
+      (derivation {
+        name = "source";
+        system = "builtin";
+        builder = "builtin:fetchurl";
+        inherit url;
+        urls = [ url ];
+        executable = false;
+        unpack = false;
+        preferLocalBuild = true;
+        outputHashMode = "recursive";
+        outputHashAlgo = "sha256";
+        outputHash = hash;
       }).outPath;
 
     path = { path, ... }: localPath path;

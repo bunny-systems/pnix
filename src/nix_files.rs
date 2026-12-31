@@ -1,10 +1,19 @@
 use std::fs;
 use std::path::Path;
 
-const FILES: [(&str, &str); 6] = [
+const FILES: [(&str, &str); 9] = [
     ("default.nix", include_str!("../nix/default.nix")),
     ("eval/date.nix", include_str!("../nix/eval/date.nix")),
     ("eval/fetch.nix", include_str!("../nix/eval/fetch.nix")),
+    ("eval/flake.nix", include_str!("../nix/eval/flake.nix")),
+    (
+        "eval/flake-input.nix",
+        include_str!("../nix/eval/flake-input.nix"),
+    ),
+    (
+        "eval/flake-lock.nix",
+        include_str!("../nix/eval/flake-lock.nix"),
+    ),
     ("eval/lock.nix", include_str!("../nix/eval/lock.nix")),
     ("eval/patch.nix", include_str!("../nix/eval/patch.nix")),
     ("eval/source.nix", include_str!("../nix/eval/source.nix")),
@@ -23,6 +32,7 @@ pub(crate) fn write(folder: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::temp_folder::TempFolder;
     use std::collections::BTreeMap;
 
     use serde_json::{Value, json};
@@ -186,6 +196,7 @@ mod tests {
     const PATCHED_PIN: &str = r#"pins.foot = {
         source = ./.;
         type = "git";
+        flake = false;
         patches = [ (./. + "/first fix.patch") ./second.diff ];
     };"#;
 
@@ -299,5 +310,207 @@ mod tests {
         fs::write(project.join(LOCK), r#"{ "schema": 5, "pins": { } }"#).unwrap();
         let error = evaluate(&repo, "sources.foot").unwrap_err();
         assert!(error.contains("run `pnix init`"), "{error}");
+    }
+
+    fn write_files(folder: &Path, files: &[(&str, &str)]) {
+        for (name, content) in files {
+            let file = folder.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, content).unwrap();
+        }
+    }
+
+    fn nar_hash(folder: &Path) -> String {
+        nix::hash_folder(folder).unwrap()
+    }
+
+    // A flake that shows what it was called with.
+    const FLAKE: &str = r#"{
+        inputs.tool.url = "github:foo/tool";
+        outputs = inputs: { version = "from the flake"; seen = inputs; };
+    }"#;
+
+    #[test]
+    fn a_flake_has_its_outputs_and_what_is_known_about_the_source() {
+        let repo = TestRepo::new("nix-flake");
+        write_files(
+            Path::new(repo.url()),
+            &[
+                ("flake.nix", FLAKE),
+                ("nix/flake.nix", "{ outputs = _: { dir = true; }; }"),
+            ],
+        );
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "--quiet", "--message=flake"]);
+        let commit = repo.commit();
+        let pins = r#"
+            pins.foot = { source = ./.; type = "git"; };
+            pins.plain = { source = ./.; type = "git"; flake = false; };
+            pins.dir = { source = ./.; type = "git"; dir = "nix"; };
+            pins.wrong = { source = ./.pnix; flake = true; };
+        "#;
+        lock(&repo, pins);
+
+        assert_eq!(
+            evaluate(
+                &repo,
+                r#"with sources; {
+                    inherit (foot) rev version;
+                    type = foot._type;
+                    self = foot.seen.self.rev;
+                    samePath = foot.outPath == plain.outPath;
+                    plain = plain ? outputs;
+                    dir = dir.dir;
+                    dirPath = dir.outPath == "${plain}/nix" && dir.sourceInfo.outPath == plain.outPath;
+                }"#
+            ),
+            Ok(json!({
+                "rev": commit,
+                "version": "from the flake",
+                "type": "flake",
+                "self": commit,
+                "samePath": true,
+                "plain": false,
+                "dir": true,
+                "dirPath": true,
+            }))
+        );
+
+        let error = evaluate(&repo, "sources.wrong.outputs").unwrap_err();
+        assert!(error.contains("`wrong` has no `flake.nix`"), "{error}");
+        let error = evaluate(&repo, "sources.foot.inputs.tool.outPath").unwrap_err();
+        assert!(
+            error.contains("the input `tool` of `foot` is not in its `flake.lock`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_inputs_of_a_flake_come_from_its_lock() {
+        let repo = TestRepo::new("nix-flake-lock");
+        let folder = Path::new(repo.url());
+        let tool = TestRepo::new("nix-flake-lock-tool");
+        write_files(
+            Path::new(tool.url()),
+            &[
+                ("sub/flake.nix", FLAKE),
+                ("sub/near/flake.nix", FLAKE),
+                ("secret", "left out of archives"),
+                (".gitattributes", "secret export-ignore"),
+            ],
+        );
+        tool.git(&["add", "."]);
+        tool.git(&["commit", "--quiet", "--message=tool"]);
+        let commit = tool.commit();
+        let checkout = TempFolder::new().unwrap();
+        let clone = checkout.path().join("clone");
+        tool.git(&["clone", "--quiet", tool.url(), &clone.to_string_lossy()]);
+        fs::remove_dir_all(clone.join(".git")).unwrap();
+
+        // Nix cannot download it here, so it has to be in the store already.
+        let single = checkout.path().join("source");
+        fs::write(&single, "one file").unwrap();
+        nix::store_folder(&single).unwrap();
+        let flake_lock = json!({
+            "version": 7,
+            "root": "top",
+            "nodes": {
+                "top": { "inputs": {
+                    "tool": "tool", "file": "file", "same": ["tool"], "me": [],
+                    "deep": ["tool", "near"], "odd": "odd",
+                } },
+                "tool": {
+                    "inputs": { "near": "near", "top": [], "tool": ["file"] },
+                    "locked": {
+                        "type": "git", "url": format!("file://{}", tool.url()), "rev": commit,
+                        "revCount": 7, "dir": "sub", "lastModified": 86400, "narHash": nar_hash(&clone),
+                    },
+                },
+                "near": {
+                    "parent": ["tool"],
+                    "inputs": {},
+                    "locked": { "type": "path", "path": "./near" },
+                },
+                "file": {
+                    "flake": false,
+                    "locked": {
+                        "type": "file", "url": "https://foot.invalid/file",
+                        "narHash": nar_hash(&single),
+                    },
+                },
+                "odd": { "locked": { "type": "mercurial", "narHash": "" } },
+            },
+        });
+        write_files(
+            folder,
+            &[
+                ("flake/flake.nix", FLAKE),
+                ("flake/flake.lock", &flake_lock.to_string()),
+            ],
+        );
+        lock(&repo, "pins.foot.source = ./flake;");
+
+        assert_eq!(
+            evaluate(
+                &repo,
+                r#"let inherit (sources.foot) inputs; in {
+                    file = builtins.readFile inputs.file;
+                    tool = { inherit (inputs.tool) rev revCount lastModifiedDate; };
+                    toolPath = inputs.tool.outPath == "${inputs.tool.sourceInfo}/sub";
+                    exportIgnore = builtins.pathExists "${inputs.tool.sourceInfo}/secret";
+                    same = inputs.same.outPath == inputs.tool.outPath;
+                    me = inputs.me.outPath == sources.foot.outPath && inputs.tool.inputs.top.seen ? file;
+                    near = inputs.deep.outPath == "${inputs.tool}/./near" && inputs.deep._type == "flake";
+                    follows = builtins.readFile inputs.tool.inputs.tool;
+                }"#
+            ),
+            Ok(json!({
+                "file": "one file",
+                "tool": { "rev": commit, "revCount": 7, "lastModifiedDate": "19700102000000" },
+                "toolPath": true,
+                "exportIgnore": true,
+                "same": true,
+                "me": true,
+                "near": true,
+                "follows": "one file",
+            }))
+        );
+        let error = evaluate(&repo, "sources.foot.inputs.odd.outPath").unwrap_err();
+        assert!(
+            error.contains("`foot/odd` has the type `mercurial`, which pnix cannot fetch"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn every_host_has_its_own_archive_url() {
+        let repo = TestRepo::new("nix-flake-input");
+        lock(&repo, "pins = { };");
+        let url = |kind: &str, more: &str| {
+            let expression = format!(
+                r#"(import {}/.pnix/eval/flake-input.nix "foo" {{
+                    type = "{kind}"; owner = "a%2Fb"; repo = "c"; rev = "d"; narHash = ""; {more}
+                }}).fetch.url"#,
+                repo.url()
+            );
+            evaluate(&repo, &expression).unwrap()
+        };
+
+        assert_eq!(
+            url("gitlab", ""),
+            "https://gitlab.com/a/b/c/-/archive/d/c-d.tar.gz"
+        );
+        assert_eq!(
+            url("gitlab", r#"host = "gitlab.gnome.org";"#),
+            "https://gitlab.gnome.org/a/b/c/-/archive/d/c-d.tar.gz"
+        );
+        assert_eq!(
+            url("github", ""),
+            "https://github.com/a%2Fb/c/archive/d.tar.gz"
+        );
+        assert_eq!(
+            url("sourcehut", ""),
+            "https://git.sr.ht/a%2Fb/c/archive/d.tar.gz"
+        );
     }
 }

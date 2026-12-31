@@ -15,7 +15,16 @@ let
       ;
   };
   toSource = import ./eval/source.nix;
+  loadFlake = import ./eval/flake-lock.nix { inherit fetch; };
 
-  load = pin: toSource pin.locked (applyPatches pin.locked (fetch pin.locked.fetch));
+  load =
+    name:
+    { declaration, locked }:
+    let
+      source = toSource locked (applyPatches locked (fetch locked.fetch));
+      folder = if declaration ? dir then source.outPath + "/${declaration.dir}" else source.outPath;
+      isFlake = declaration.flake or (builtins.pathExists (folder + "/flake.nix"));
+    in
+    if isFlake then loadFlake { inherit name source folder; } else source;
 in
-builtins.mapAttrs (_: load) lock.pins
+builtins.mapAttrs load lock.pins
