@@ -2,7 +2,7 @@ use super::{KnownType, SourceType, ends_with_any, is_web_url, starts_with_any};
 use crate::declaration::Declaration;
 use crate::found::{Fetcher, Found};
 use crate::hosts;
-use crate::remote::list_refs;
+use crate::remote::{list_refs, list_tags};
 use crate::version::VersionPick;
 
 #[derive(Debug, PartialEq)]
@@ -111,14 +111,10 @@ impl Git {
     }
 
     fn find_newest(&self, version_pick: &VersionPick) -> Result<(String, Option<String>), String> {
-        let refs = list_refs(&["--tags", "--", &self.source])?;
-        let tags = refs.iter().filter_map(|(name, commit)| {
-            let tag = name.strip_prefix("refs/tags/")?;
-            Some((without_v(tag), commit))
-        });
-
+        let tags = list_tags(&self.source)?;
+        let versions = tags.iter().map(|(tag, commit)| (without_v(tag), commit));
         let (version, commit) = version_pick
-            .newest(tags)
+            .newest(versions)
             .ok_or("no tag matches `version`")?;
         Ok((commit.clone(), Some(version.to_owned())))
     }

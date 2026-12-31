@@ -1,6 +1,7 @@
-use super::{KnownType, SourceType, check_url_version, ends_with_any, is_web_url};
+use super::{KnownType, SourceType, ends_with_any, is_web_url};
 use crate::declaration::Declaration;
-use crate::version::VersionPick;
+use crate::found::{Fetcher, Found};
+use crate::release::{Release, newest_url};
 
 const ENDINGS: [&str; 7] = [
     ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".tar.zst", ".zip",
@@ -9,7 +10,18 @@ const ENDINGS: [&str; 7] = [
 #[derive(Debug, PartialEq)]
 pub(crate) struct Archive {
     pub(crate) source: String,
-    pub(crate) version: Option<VersionPick>,
+    pub(crate) release: Option<Release>,
+}
+
+impl Archive {
+    pub(crate) fn look_up(&self) -> Result<Found, String> {
+        let (url, version) = newest_url(&self.source, self.release.as_ref())?;
+        Ok(Found {
+            fetcher: Fetcher::FetchTarball { url },
+            commit: None,
+            version,
+        })
+    }
 }
 
 impl KnownType for Archive {
@@ -36,7 +48,7 @@ impl KnownType for Archive {
     ) -> Option<SourceType> {
         Some(SourceType::Archive(Archive {
             source: source.to_owned(),
-            version: check_url_version(source, declaration, problems),
+            release: Release::check(source, declaration, problems),
         }))
     }
 }

@@ -4,7 +4,7 @@ pub(crate) mod git;
 pub(crate) mod path;
 
 use crate::declaration::Declaration;
-use crate::version::VersionPick;
+use crate::found::Found;
 use archive::Archive;
 use file::File;
 use git::Git;
@@ -83,6 +83,15 @@ impl SourceType {
             }
         }
     }
+
+    pub(crate) fn look_up(&self) -> Result<Found, String> {
+        match self {
+            SourceType::Git(git) => git.look_up(),
+            SourceType::Archive(archive) => archive.look_up(),
+            SourceType::File(file) => file.look_up(),
+            SourceType::Path(path) => Ok(path.look_up()),
+        }
+    }
 }
 
 fn check_fields(known: &TypeEntry, declaration: &Declaration, problems: &mut Vec<String>) {
@@ -123,28 +132,6 @@ fn unknown_type(declaration: &Declaration) -> String {
     }
 }
 
-fn check_url_version(
-    source: &str,
-    declaration: &Declaration,
-    problems: &mut Vec<String>,
-) -> Option<VersionPick> {
-    match (source.contains("{version}"), &declaration.version) {
-        (true, Some(range)) => {
-            let prerelease = declaration.prerelease.unwrap_or_default();
-            VersionPick::check(range, prerelease, problems)
-        }
-        (false, None) => None,
-        (false, Some(_)) => {
-            problems.push("`version` needs `{version}` in `source`".to_owned());
-            None
-        }
-        (true, None) => {
-            problems.push("`{version}` in `source` needs `version`".to_owned());
-            None
-        }
-    }
-}
-
 pub(crate) fn is_web_url(source: &str) -> bool {
     source.starts_with("https://") || source.starts_with("http://")
 }
@@ -163,6 +150,7 @@ fn ends_with_any(source: &str, endings: &[&str]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::found::Fetcher;
     use std::path::PathBuf;
 
     use super::git::Pick;
@@ -215,7 +203,7 @@ mod tests {
             (
                 Some(SourceType::Archive(Archive {
                     source: archive.to_owned(),
-                    version: None,
+                    release: None,
                 })),
                 vec![]
             )
@@ -273,7 +261,7 @@ mod tests {
             (
                 Some(SourceType::File(File {
                     source: archive.to_owned(),
-                    version: None,
+                    release: None,
                 })),
                 vec![]
             )
@@ -288,36 +276,6 @@ mod tests {
                 })),
                 vec![]
             )
-        );
-    }
-
-    #[test]
-    fn a_range_fills_in_the_version_of_a_url() {
-        let version_pick = VersionPick::check("^2", false, &mut Vec::new());
-        assert!(version_pick.is_some());
-        let source = "https://example.org/v{version}/foot-{version}.zip";
-        assert_eq!(
-            source_type(&format!(r#"{{ "source": "{source}", "version": "^2" }}"#)),
-            (
-                Some(SourceType::Archive(Archive {
-                    source: source.to_owned(),
-                    version: version_pick,
-                })),
-                vec![]
-            )
-        );
-    }
-
-    #[test]
-    fn version_and_its_place_in_the_url_need_each_other() {
-        let problems = |declaration| source_type(declaration).1;
-        assert_eq!(
-            problems(r#"{ "source": "https://example.org/foot.zip", "version": "^2" }"#),
-            vec!["`version` needs `{version}` in `source`"]
-        );
-        assert_eq!(
-            problems(r#"{ "source": "https://example.org/foot-{version}.ini", "type": "file" }"#),
-            vec!["`{version}` in `source` needs `version`"]
         );
     }
 
@@ -344,5 +302,38 @@ mod tests {
                 ]
             )
         );
+    }
+
+    #[test]
+    fn without_a_version_there_is_nothing_to_look_up() {
+        for (declaration, fetcher) in [
+            (
+                r#"{ "source": "https://example.org/foot.zip" }"#,
+                Fetcher::FetchTarball {
+                    url: "https://example.org/foot.zip".to_owned(),
+                },
+            ),
+            (
+                r#"{ "source": "https://example.org/foot.ini", "type": "file" }"#,
+                Fetcher::FetchUrl {
+                    url: "https://example.org/foot.ini".to_owned(),
+                },
+            ),
+            (
+                r#"{ "source": "/home/me/foot" }"#,
+                Fetcher::Path {
+                    path: "/home/me/foot".into(),
+                },
+            ),
+        ] {
+            assert_eq!(
+                source_type(declaration).0.unwrap().look_up(),
+                Ok(Found {
+                    fetcher,
+                    commit: None,
+                    version: None,
+                })
+            );
+        }
     }
 }

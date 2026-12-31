@@ -16,6 +16,14 @@ pub(crate) fn list_refs(arguments: &[&str]) -> Result<BTreeMap<String, String>, 
     }
 }
 
+pub(crate) fn list_tags(url: &str) -> Result<BTreeMap<String, String>, String> {
+    let refs = list_refs(&["--tags", "--", url])?;
+    Ok(refs
+        .into_iter()
+        .filter_map(|(name, commit)| Some((name.strip_prefix("refs/tags/")?.to_owned(), commit)))
+        .collect())
+}
+
 fn parse_refs(output: &str) -> BTreeMap<String, String> {
     let mut refs = BTreeMap::new();
 

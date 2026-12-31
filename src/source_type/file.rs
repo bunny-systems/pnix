@@ -1,11 +1,23 @@
-use super::{KnownType, SourceType, check_url_version};
+use super::{KnownType, SourceType};
 use crate::declaration::Declaration;
-use crate::version::VersionPick;
+use crate::found::{Fetcher, Found};
+use crate::release::{Release, newest_url};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct File {
     pub(crate) source: String,
-    pub(crate) version: Option<VersionPick>,
+    pub(crate) release: Option<Release>,
+}
+
+impl File {
+    pub(crate) fn look_up(&self) -> Result<Found, String> {
+        let (url, version) = newest_url(&self.source, self.release.as_ref())?;
+        Ok(Found {
+            fetcher: Fetcher::FetchUrl { url },
+            commit: None,
+            version,
+        })
+    }
 }
 
 impl KnownType for File {
@@ -23,7 +35,7 @@ impl KnownType for File {
     ) -> Option<SourceType> {
         Some(SourceType::File(File {
             source: source.to_owned(),
-            version: check_url_version(source, declaration, problems),
+            release: Release::check(source, declaration, problems),
         }))
     }
 }

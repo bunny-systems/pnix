@@ -2,10 +2,23 @@ use std::path::PathBuf;
 
 use super::{KnownType, SourceType, is_local_path};
 use crate::declaration::Declaration;
+use crate::found::{Fetcher, Found};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Path {
     pub(crate) source: PathBuf,
+}
+
+impl Path {
+    pub(crate) fn look_up(&self) -> Found {
+        Found {
+            fetcher: Fetcher::Path {
+                path: self.source.clone(),
+            },
+            commit: None,
+            version: None,
+        }
+    }
 }
 
 impl KnownType for Path {

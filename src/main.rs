@@ -8,6 +8,7 @@ mod found;
 mod hosts;
 mod patch;
 mod pin;
+mod release;
 mod remote;
 mod source_type;
 #[cfg(test)]
