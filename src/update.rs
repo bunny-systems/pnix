@@ -1,17 +1,12 @@
 use std::collections::BTreeMap;
-use std::iter;
-use std::panic;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 
 use crate::check::{Problem, check, pin_and_files};
 use crate::collect::Collected;
 use crate::declaration::Declaration;
 use crate::lock::{Lock, LockEntry, declaration_in};
+use crate::parallel::in_parallel;
 use crate::pin::Pin;
-
-const AT_ONCE: usize = 8;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Update {
@@ -124,27 +119,6 @@ fn outcome(old: Option<&LockEntry>, new: &LockEntry) -> Outcome {
     }
 }
 
-fn in_parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let work = || {
-        iter::from_fn(|| items.get(next.fetch_add(1, Ordering::Relaxed)))
-            .map(&run)
-            .collect::<Vec<R>>()
-    };
-
-    thread::scope(|scope| {
-        let workers: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(work)).collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|crash| panic::resume_unwind(crash))
-            })
-            .collect()
-    })
-}
-
 #[derive(Debug, PartialEq)]
 enum Step {
     LookUp,
@@ -181,7 +155,6 @@ fn next_step(
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::Barrier;
 
     use super::*;
     use crate::collect::collect;
@@ -348,18 +321,6 @@ mod tests {
             &failed.outcomes["foot"],
             Outcome::Failed(error) if error.contains("`./fix.patch` does not fit")
         ));
-    }
-
-    #[test]
-    fn every_item_runs_and_several_run_at_once() {
-        let everyone_started = Barrier::new(AT_ONCE);
-        let items: Vec<usize> = (0..AT_ONCE * 3).collect();
-        let mut results = in_parallel(&items, |item| {
-            everyone_started.wait();
-            *item
-        });
-        results.sort_unstable();
-        assert_eq!(results, items);
     }
 
     fn kept(old: Option<&str>, new: &str, force: bool) -> Result<bool, Vec<String>> {

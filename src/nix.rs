@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::program::run;
@@ -29,6 +29,37 @@ pub(crate) fn hash_file(file: &Path) -> Result<String, String> {
 
 pub(crate) fn hash_folder(folder: &Path) -> Result<String, String> {
     hash(folder, &["--sri"])
+}
+
+// The path Nix would build the same content at, if the folder is called `source`.
+pub(crate) fn store_folder(folder: &Path) -> Result<(), String> {
+    run(nix_store(&["--add-fixed", "--recursive", "sha256"]).arg(folder)).map(|_| ())
+}
+
+pub(crate) fn store_path(hash: &str) -> Result<PathBuf, String> {
+    let arguments = [
+        "--print-fixed-path",
+        "--recursive",
+        "sha256",
+        hash,
+        "source",
+    ];
+    run(&mut nix_store(&arguments)).map(|path| PathBuf::from(path.trim()))
+}
+
+pub(crate) fn link_and_keep(link: &Path, stored: &Path) -> Result<(), String> {
+    run(nix_store(&["--realise", "--add-root"])
+        .arg(link)
+        .arg(stored))
+    .map(|_| ())
+}
+
+fn nix_store(arguments: &[&str]) -> Command {
+    let mut command = Command::new("nix-store");
+    command
+        .args(["--option", "experimental-features", ""])
+        .args(arguments);
+    command
 }
 
 fn hash(path: &Path, arguments: &[&str]) -> Result<String, String> {

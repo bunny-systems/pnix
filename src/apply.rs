@@ -1,12 +1,12 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::nix::hash_folder;
+use crate::nix::{hash_folder, store_folder};
 use crate::patch::ReadyPatch;
 use crate::program::{not_started, run};
 use crate::temp_folder::TempFolder;
 
-pub(crate) fn patched_hash(source: &Path, patches: &[ReadyPatch]) -> Result<String, String> {
+pub(crate) fn build_patched(source: &Path, patches: &[ReadyPatch]) -> Result<String, String> {
     let temp = TempFolder::new()?;
     let folder = temp.path().join("source");
     run(Command::new("cp").arg("-R").arg(source).arg(&folder))?;
@@ -15,6 +15,7 @@ pub(crate) fn patched_hash(source: &Path, patches: &[ReadyPatch]) -> Result<Stri
     for patch in patches {
         apply(&folder, patch)?;
     }
+    store_folder(&folder)?;
     hash_folder(&folder)
 }
 
@@ -157,7 +158,7 @@ mod tests {
         }
 
         fn patched(&self, commit: &str, patches: &[ReadyPatch]) -> Result<String, String> {
-            patched_hash(self.checkout(commit).path(), patches)
+            build_patched(self.checkout(commit).path(), patches)
         }
     }
 

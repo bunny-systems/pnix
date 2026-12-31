@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::apply::patched_hash;
+use crate::apply::build_patched;
 use crate::declaration::Declaration;
 use crate::download::{Downloaded, download};
 use crate::found::{Fetcher, Found};
@@ -139,7 +139,7 @@ impl LockEntry {
                     Some(path) => path,
                     None => downloaded_path(&fetcher)?,
                 };
-                Some(patched_hash(&source, &ready)?)
+                Some(build_patched(&source, &ready)?)
             }
         };
 
