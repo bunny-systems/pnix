@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::Deserialize;
 
 use crate::found::Fetcher;
@@ -10,6 +12,7 @@ const YEAR_2000: i64 = 946_684_800;
 
 #[derive(Debug, PartialEq, Deserialize)]
 pub(crate) struct Downloaded {
+    pub(crate) path: PathBuf,
     pub(crate) hash: String,
     pub(crate) date: Option<i64>,
 }
@@ -94,15 +97,14 @@ mod tests {
     #[test]
     fn a_file_has_the_hash_of_its_content_and_no_date() {
         let repo = repo_with_a_file("download-file");
+        let url = format!("file://{}/hello", repo.url());
+        let downloaded = download(&Fetcher::FetchUrl { url }).unwrap().unwrap();
         assert_eq!(
-            download(&Fetcher::FetchUrl {
-                url: format!("file://{}/hello", repo.url()),
-            }),
-            Ok(Some(Downloaded {
-                hash: "sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=".to_owned(),
-                date: None,
-            }))
+            downloaded.hash,
+            "sha256-LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="
         );
+        assert_eq!(downloaded.date, None);
+        assert_eq!(fs::read_to_string(downloaded.path).unwrap(), "hello");
     }
 
     #[test]

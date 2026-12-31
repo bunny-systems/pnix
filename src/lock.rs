@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::declaration::Declaration;
 use crate::download::{Downloaded, download};
 use crate::found::{Fetcher, Found};
+use crate::patch::LockedPatch;
 use crate::pin::Pin;
 
 const FORMAT: u32 = 1;
@@ -31,6 +32,8 @@ pub(crate) struct Locked {
     pub(crate) commit: Option<String>,
     pub(crate) version: Option<String>,
     pub(crate) date: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) patches: Vec<LockedPatch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,10 +109,16 @@ impl LockEntry {
         let (hash, date) = match same_commit {
             Some(old) => (old.fetch.hash.clone(), old.date),
             None => match download(&fetcher)? {
-                Some(Downloaded { hash, date }) => (Some(hash), date),
+                Some(Downloaded { hash, date, .. }) => (Some(hash), date),
                 None => (None, None),
             },
         };
+
+        let patches = pin
+            .patches
+            .iter()
+            .map(|patch| patch.lock(project))
+            .collect::<Result<_, _>>()?;
 
         Ok(LockEntry {
             declaration: declaration_in(project, declaration),
@@ -121,6 +130,7 @@ impl LockEntry {
                 commit,
                 version,
                 date,
+                patches,
             },
         })
     }
@@ -156,7 +166,7 @@ fn fetcher_in(project: &Path, fetcher: &Fetcher) -> Fetcher {
     }
 }
 
-fn path_in(project: &Path, text: &str) -> String {
+pub(crate) fn path_in(project: &Path, text: &str) -> String {
     match Path::new(text).strip_prefix(project) {
         Ok(inside) => format!("./{}", inside.display()),
         Err(_) => text.to_owned(),
@@ -224,6 +234,7 @@ mod tests {
                 commit: Some("fb9a580".to_owned()),
                 version: None,
                 date: Some(1_797_460_341),
+                patches: vec![],
             },
         };
         Lock::new(BTreeMap::from([("river".to_owned(), entry)]))
@@ -238,6 +249,8 @@ mod tests {
     fn a_declared_pin_becomes_a_lock_entry() {
         let repo = TestRepo::new("lock-entry");
         let project = Path::new(repo.url());
+        let diff = "--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-one\n+two\n";
+        fs::write(project.join("fix.patch"), diff).unwrap();
         fs::write(
             project.join("pins.nix"),
             r#"{
@@ -274,6 +287,10 @@ mod tests {
         assert_eq!(release.locked.version.as_deref(), Some("1.0"));
         assert!(release.locked.fetch.hash.is_some());
         assert!(release.locked.date.is_some());
+        assert!(matches!(
+            &release.locked.patches[..],
+            [LockedPatch::File { path, .. }] if path == "./fix.patch"
+        ));
 
         for (name, path) in [("folder", "./modules/foot"), ("outside", "/home/me/foot")] {
             let LockEntry {
@@ -291,6 +308,7 @@ mod tests {
                     commit: None,
                     version: None,
                     date: None,
+                    patches: vec![],
                 }
             );
         }

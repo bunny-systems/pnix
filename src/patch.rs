@@ -1,5 +1,12 @@
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
+use crate::download::download;
+use crate::found::Fetcher;
+use crate::lock::path_in;
+use crate::nix::hash_file;
 use crate::source_type::{is_local_path, is_web_url, quoted_path};
 
 #[derive(Debug, PartialEq)]
@@ -8,7 +15,37 @@ pub(crate) enum Patch {
     File(PathBuf),
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum LockedPatch {
+    Url { url: String, hash: String },
+    File { path: String, hash: String },
+}
+
 impl Patch {
+    pub(crate) fn lock(&self, project: &Path) -> Result<LockedPatch, String> {
+        match self {
+            Patch::Url(url) => {
+                let url = url.clone();
+                let downloaded = download(&Fetcher::FetchUrl { url: url.clone() })?
+                    .ok_or_else(|| format!("patch `{url}` was not downloaded"))?;
+                check_diff(&url, &downloaded.path)?;
+                Ok(LockedPatch::Url {
+                    url,
+                    hash: downloaded.hash,
+                })
+            }
+            Patch::File(file) => {
+                let path = path_in(project, &file.to_string_lossy());
+                check_diff(&path, file)?;
+                Ok(LockedPatch::File {
+                    path,
+                    hash: hash_file(file)?,
+                })
+            }
+        }
+    }
+
     pub(crate) fn check(text: &str, problems: &mut Vec<String>) -> Option<Patch> {
         if is_local_path(text) {
             Some(Patch::File(PathBuf::from(text)))
@@ -22,6 +59,107 @@ impl Patch {
                 "`{text}` is not a patch, use a url or a path like `./fix.patch`"
             ));
             None
+        }
+    }
+}
+
+fn check_diff(name: &str, file: &Path) -> Result<(), String> {
+    let content =
+        fs::read(file).map_err(|error| format!("could not read patch `{name}`: {error}"))?;
+    let content = String::from_utf8_lossy(&content);
+
+    if content.trim().is_empty() {
+        Err(format!("patch `{name}` is empty"))
+    } else if is_diff(&content) {
+        Ok(())
+    } else {
+        Err(format!("patch `{name}` is not a diff"))
+    }
+}
+
+fn is_diff(content: &str) -> bool {
+    let next_lines = content.lines().skip(1);
+    content.lines().zip(next_lines).any(|(line, next)| {
+        line.starts_with("diff --git ") || line.starts_with("--- ") && next.starts_with("+++ ")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_repo::TestRepo;
+
+    const DIFF: &str = "--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-one\n+two\n";
+    const DIFF_HASH: &str = "sha256-7/hZ+DCGsMImpBrSpJcKgpScdQGAuyUcl7ilveXz9C4=";
+
+    #[test]
+    fn a_patch_is_locked_with_its_hash() {
+        let repo = TestRepo::new("patch");
+        let project = Path::new(repo.url());
+        let file = project.join("my fix.patch");
+        fs::write(&file, DIFF).unwrap();
+        fs::write(project.join("12.diff"), DIFF).unwrap();
+        let url = format!("file://{}/12.diff", repo.url());
+
+        assert_eq!(
+            Patch::File(file).lock(project),
+            Ok(LockedPatch::File {
+                path: "./my fix.patch".to_owned(),
+                hash: DIFF_HASH.to_owned(),
+            })
+        );
+        assert_eq!(
+            Patch::Url(url.clone()).lock(project),
+            Ok(LockedPatch::Url {
+                url,
+                hash: DIFF_HASH.to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_patch_without_a_diff_is_an_error() {
+        let repo = TestRepo::new("patch-content");
+        let project = Path::new(repo.url());
+        let file = project.join("fix.patch");
+        for (content, error) in [
+            ("", "patch `./fix.patch` is empty"),
+            ("\n", "patch `./fix.patch` is empty"),
+            (
+                "<!DOCTYPE html>\n<html></html>\n",
+                "patch `./fix.patch` is not a diff",
+            ),
+        ] {
+            fs::write(&file, content).unwrap();
+            assert_eq!(
+                Patch::File(file.clone()).lock(project),
+                Err(error.to_owned())
+            );
+        }
+        let missing = Patch::File(project.join("nope.patch")).lock(project);
+        assert!(missing.unwrap_err().contains("`./nope.patch`"));
+    }
+
+    #[test]
+    fn every_kind_of_diff_is_recognised() {
+        for diff in [
+            DIFF,
+            "From 1a2b Mon Sep 17 00:00:00 2001\nSubject: fix\n---\n foot | 2 +-\n\n--- a/foot\n+++ b/foot\n",
+            "diff --git a/foot b/foot\nold mode 100644\nnew mode 100755\n",
+        ] {
+            assert!(is_diff(diff), "{diff}");
+        }
+        assert!(!is_diff("--- a title\ntext\n"));
+    }
+
+    #[test]
+    fn a_locked_patch_is_either_a_url_or_a_path() {
+        for text in [
+            r#"{"url":"https://example.org/12.diff","hash":"sha256-abc"}"#,
+            r#"{"path":"./fix.patch","hash":"sha256-abc"}"#,
+        ] {
+            let patch: LockedPatch = serde_json::from_str(text).unwrap();
+            assert_eq!(serde_json::to_string(&patch).unwrap(), text);
         }
     }
 }

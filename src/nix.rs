@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+use std::path::Path;
 use std::process::Command;
 
 pub(crate) fn evaluate(
@@ -16,9 +17,24 @@ pub(crate) fn evaluate(
         command.args(["--argstr", name]).arg(value);
     }
 
-    let output = command
-        .output()
-        .map_err(|error| vec![format!("could not run `nix-instantiate`: {error}")])?;
+    run(&mut command)
+}
+
+pub(crate) fn hash_file(file: &Path) -> Result<String, String> {
+    let mut command = Command::new("nix-hash");
+    command
+        .args(["--type", "sha256", "--flat", "--sri"])
+        .arg(file);
+    run(&mut command)
+        .map(|hash| hash.trim().to_owned())
+        .map_err(|error| error.join("\n"))
+}
+
+fn run(command: &mut Command) -> Result<String, Vec<String>> {
+    let output = command.output().map_err(|error| {
+        let program = command.get_program().display();
+        vec![format!("could not run `{program}`: {error}")]
+    })?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {

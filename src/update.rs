@@ -337,6 +337,7 @@ mod tests {
                 commit: None,
                 version: None,
                 date: None,
+                patches: vec![],
             },
         });
         let new = serde_json::from_str(new).unwrap();
