@@ -143,6 +143,28 @@ impl Version {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct TaggedVersion {
+    version: Version,
+    prerelease: Option<String>,
+}
+
+impl TaggedVersion {
+    fn parse(text: &str) -> Option<TaggedVersion> {
+        let end_of_numbers = text
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(text.len());
+        let (numbers, attached) = text.split_at(end_of_numbers);
+        let version = Version::parse(numbers.trim_end_matches('.'))?;
+
+        let prerelease = attached.trim_start_matches(['-', '_', '+']);
+        Some(TaggedVersion {
+            version,
+            prerelease: (!prerelease.is_empty()).then(|| prerelease.to_owned()),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +286,28 @@ mod tests {
         assert!(version("1.10") > version("1.9"));
         assert!(version("1.2.3.1") > version("1.2.3"));
         assert_eq!(version("1.2"), version("1.2.0"));
+    }
+
+    #[test]
+    fn a_tag_is_a_version_with_an_optional_prerelease() {
+        for (text, numbers, prerelease) in [
+            ("1.2.3", vec![1, 2, 3], None),
+            ("5", vec![5], None),
+            ("1.4.0-rc1", vec![1, 4, 0], Some("rc1")),
+            ("1.4.0rc1", vec![1, 4, 0], Some("rc1")),
+            ("1.4.0-beta.4", vec![1, 4, 0], Some("beta.4")),
+            ("1.4.rc1", vec![1, 4], Some("rc1")),
+        ] {
+            let tagged = TaggedVersion::parse(text).unwrap();
+            assert_eq!(tagged.version.0, numbers, "{text}");
+            assert_eq!(tagged.prerelease.as_deref(), prerelease, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_tag_without_a_number_at_the_start_is_not_a_version() {
+        for text in ["", "latest", "nixos-24.05", "v1.2.3", ".5", "1..2"] {
+            assert_eq!(TaggedVersion::parse(text), None, "{text}");
+        }
     }
 }
