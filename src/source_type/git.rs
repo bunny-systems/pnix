@@ -1,5 +1,6 @@
 use super::{KnownType, SourceType, ends_with_any, is_web_url, starts_with_any};
 use crate::declaration::Declaration;
+use crate::hosts;
 use crate::remote::list_refs;
 use crate::version::VersionPick;
 
@@ -39,7 +40,7 @@ impl KnownType for Git {
     fn infer(source: &str) -> bool {
         starts_with_any(source, &["ssh://", "git@"])
             || (is_web_url(source) && ends_with_any(source, &[".git"]))
-            || is_repo_on_known_host(source)
+            || hosts::is_repo(source)
     }
 
     fn check(
@@ -143,18 +144,6 @@ fn check_commit(commit: &str, problems: &mut Vec<String>) -> Option<Pick> {
 
 fn is_full_commit(commit: &str) -> bool {
     matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-const HOSTS: [&str; 4] = ["github.com", "gitlab.com", "codeberg.org", "git.sr.ht"];
-
-fn is_repo_on_known_host(source: &str) -> bool {
-    let Some((host, path)) = source
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split_once('/'))
-    else {
-        return false;
-    };
-    HOSTS.contains(&host) && path.trim_end_matches('/').split('/').count() == 2
 }
 
 #[cfg(test)]
