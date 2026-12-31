@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf, absolute};
-use std::process::Command;
 use std::thread;
 
 use serde::Deserialize;
@@ -9,6 +8,7 @@ use serde::Deserialize;
 use crate::check::Problem;
 use crate::declaration::Declaration;
 use crate::discover::discover;
+use crate::nix;
 
 const COLLECT_NIX: &str = include_str!("collect.nix");
 
@@ -82,30 +82,11 @@ fn evaluate_all(files: &[PathBuf]) -> Vec<Result<String, Vec<String>>> {
 }
 
 fn evaluate(file: &Path) -> Result<String, Vec<String>> {
-    let output = Command::new("nix-instantiate")
-        .args(["--eval", "--strict", "--json"])
-        .args(["--option", "experimental-features", ""])
-        .args(["--expr", COLLECT_NIX, "--argstr", "file"])
-        .arg(file)
-        .output()
-        .map_err(|error| vec![format!("could not run `nix-instantiate`: {error}")])?;
-
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(last_error(&String::from_utf8_lossy(&output.stderr)))
-    }
-}
-
-fn last_error(stderr: &str) -> Vec<String> {
-    let message = stderr
-        .rsplit_once("error: ")
-        .map_or(stderr, |(_, message)| message);
-    message
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_owned)
-        .collect()
+    nix::evaluate(
+        COLLECT_NIX,
+        &[("file", file.as_os_str())],
+        &[("experimental-features", "")],
+    )
 }
 
 fn read_answer(file: &Path, json: &str, collection: &mut Collection, problems: &mut Vec<Problem>) {

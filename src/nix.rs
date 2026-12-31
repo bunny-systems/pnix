@@ -1,0 +1,38 @@
+use std::ffi::OsStr;
+use std::process::Command;
+
+pub(crate) fn evaluate(
+    expression: &str,
+    arguments: &[(&str, &OsStr)],
+    options: &[(&str, &str)],
+) -> Result<String, Vec<String>> {
+    let mut command = Command::new("nix-instantiate");
+    command.args(["--eval", "--strict", "--json", "--read-write-mode"]);
+    for (name, value) in options {
+        command.args(["--option", name, value]);
+    }
+    command.args(["--expr", expression]);
+    for (name, value) in arguments {
+        command.args(["--argstr", name]).arg(value);
+    }
+
+    let output = command
+        .output()
+        .map_err(|error| vec![format!("could not run `nix-instantiate`: {error}")])?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(last_error(&String::from_utf8_lossy(&output.stderr)))
+    }
+}
+
+fn last_error(stderr: &str) -> Vec<String> {
+    let message = stderr
+        .rsplit_once("error: ")
+        .map_or(stderr, |(_, message)| message);
+    message
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
