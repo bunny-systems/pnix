@@ -8,6 +8,8 @@ mod patch;
 mod pin;
 mod remote;
 mod source_type;
+#[cfg(test)]
+mod test_repo;
 mod version;
 
 fn main() {

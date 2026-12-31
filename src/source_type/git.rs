@@ -1,5 +1,6 @@
 use super::{KnownType, SourceType, ends_with_any, is_web_url, starts_with_any};
 use crate::declaration::Declaration;
+use crate::remote::list_refs;
 use crate::version::VersionPick;
 
 #[derive(Debug, PartialEq)]
@@ -51,6 +52,36 @@ impl KnownType for Git {
             pick: check_pick(declaration, problems)?,
             submodules: declaration.submodules.unwrap_or_default(),
         }))
+    }
+}
+
+impl Git {
+    fn find_commit(&self) -> Result<String, String> {
+        let (filter, name, missing) = match &self.pick {
+            Pick::Commit(commit) => return Ok(commit.clone()),
+            Pick::DefaultBranch => (
+                None,
+                "HEAD".to_owned(),
+                "the repo has no default branch".to_owned(),
+            ),
+            Pick::Branch(branch) => (
+                Some("--branches"),
+                format!("refs/heads/{branch}"),
+                format!("there is no branch `{branch}`"),
+            ),
+            Pick::Tag(tag) => (
+                Some("--tags"),
+                format!("refs/tags/{tag}"),
+                format!("there is no tag `{tag}`"),
+            ),
+            Pick::Version(_) => todo!("pick the highest version"),
+        };
+
+        let pattern = format!("{name}*");
+        let mut arguments = Vec::from_iter(filter);
+        arguments.extend(["--", &self.source, &pattern]);
+
+        list_refs(&arguments)?.remove(&name).ok_or(missing)
     }
 }
 
@@ -106,6 +137,7 @@ fn is_repo_on_known_host(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_repo::TestRepo;
 
     fn pick(declaration: &str) -> (Option<Pick>, Vec<String>) {
         let declaration = serde_json::from_str(declaration).unwrap();
@@ -217,5 +249,54 @@ mod tests {
         ));
         assert!(!Git::infer("https://example.org/niri"));
         assert!(!Git::infer("/home/nimeses/niri"));
+    }
+
+    fn find_commit(repo: &TestRepo, pick: Pick) -> Result<String, String> {
+        Git {
+            source: repo.url().to_owned(),
+            pick,
+            submodules: false,
+        }
+        .find_commit()
+    }
+
+    #[test]
+    fn every_pick_finds_its_commit() {
+        let repo = TestRepo::new("picks");
+        let first = repo.commit();
+        repo.git(&["branch", "old"]);
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+        repo.git(&["tag", "v1.0.1"]);
+        let second = repo.commit();
+        assert_ne!(first, second);
+
+        for (pick, commit) in [
+            (Pick::DefaultBranch, &second),
+            (Pick::Branch("main".to_owned()), &second),
+            (Pick::Branch("old".to_owned()), &first),
+            (Pick::Tag("v1.0".to_owned()), &first),
+            (Pick::Tag("v1.0.1".to_owned()), &second),
+            (Pick::Commit(first.clone()), &first),
+        ] {
+            let label = format!("{pick:?}");
+            assert_eq!(find_commit(&repo, pick), Ok(commit.clone()), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_missing_branch_or_tag_is_named() {
+        let repo = TestRepo::new("missing-picks");
+        assert_eq!(
+            find_commit(&repo, Pick::Branch("v1.0".to_owned())),
+            Err("there is no branch `v1.0`".to_owned())
+        );
+        assert_eq!(
+            find_commit(&repo, Pick::Tag("main".to_owned())),
+            Err("there is no tag `main`".to_owned())
+        );
+        assert_eq!(
+            find_commit(&repo, Pick::Tag("v1".to_owned())),
+            Err("there is no tag `v1`".to_owned())
+        );
     }
 }
