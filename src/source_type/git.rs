@@ -1,5 +1,6 @@
 use super::{KnownType, SourceType, ends_with_any, is_web_url, starts_with_any};
 use crate::declaration::Declaration;
+use crate::found::{Fetcher, Found};
 use crate::hosts;
 use crate::remote::list_refs;
 use crate::version::VersionPick;
@@ -57,6 +58,26 @@ impl KnownType for Git {
 }
 
 impl Git {
+    pub(crate) fn look_up(&self) -> Result<Found, String> {
+        let (commit, version) = self.find_commit()?;
+        Ok(Found {
+            fetcher: self.fetcher(&commit),
+            commit: Some(commit),
+            version,
+        })
+    }
+
+    fn fetcher(&self, commit: &str) -> Fetcher {
+        match hosts::archive_url(&self.source, commit) {
+            Some(url) if !self.submodules => Fetcher::FetchTarball { url },
+            _ => Fetcher::FetchGit {
+                url: self.source.clone(),
+                commit: commit.to_owned(),
+                submodules: self.submodules,
+            },
+        }
+    }
+
     fn find_commit(&self) -> Result<(String, Option<String>), String> {
         let (filter, name, version, missing) = match &self.pick {
             Pick::Commit(commit) => return Ok((commit.clone(), None)),
@@ -323,6 +344,60 @@ mod tests {
         assert_eq!(
             find_commit(&repo, Pick::Tag("v1".to_owned())),
             Err("there is no tag `v1`".to_owned())
+        );
+    }
+
+    #[test]
+    fn only_a_known_host_without_submodules_has_an_archive() {
+        let commit = "a1".repeat(20);
+        let fetcher = |source: &str, submodules| {
+            let pick = Pick::Commit(commit.clone());
+            let source = source.to_owned();
+            let git = Git {
+                source,
+                pick,
+                submodules,
+            };
+            git.look_up().unwrap().fetcher
+        };
+        let cloned = |url: &str, submodules| Fetcher::FetchGit {
+            url: url.to_owned(),
+            commit: commit.clone(),
+            submodules,
+        };
+
+        let foot = "https://codeberg.org/dnkl/foot";
+        let own_server = "https://git.example.org/me/project";
+        assert_eq!(
+            fetcher(foot, false),
+            Fetcher::FetchTarball {
+                url: format!("{foot}/archive/{commit}.tar.gz")
+            }
+        );
+        assert_eq!(fetcher(foot, true), cloned(foot, true));
+        assert_eq!(fetcher(own_server, false), cloned(own_server, false));
+    }
+
+    #[test]
+    fn looking_up_a_version_finds_everything_the_lock_needs() {
+        let repo = TestRepo::new("look-up");
+        let commit = repo.commit();
+        let git = Git {
+            source: repo.url().to_owned(),
+            pick: Pick::Version(VersionPick::check("^1", false, &mut vec![]).unwrap()),
+            submodules: false,
+        };
+        assert_eq!(
+            git.look_up(),
+            Ok(Found {
+                fetcher: Fetcher::FetchGit {
+                    url: repo.url().to_owned(),
+                    commit: commit.clone(),
+                    submodules: false,
+                },
+                commit: Some(commit),
+                version: Some("1.0".to_owned()),
+            })
         );
     }
 }

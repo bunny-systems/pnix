@@ -4,6 +4,7 @@ mod check;
 mod collect;
 mod declaration;
 mod discover;
+mod found;
 mod hosts;
 mod patch;
 mod pin;
