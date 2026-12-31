@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct VersionPick {
     range: Range,
@@ -63,10 +65,43 @@ impl Range {
         }
         None
     }
+
+    fn contains(&self, version: &Version) -> bool {
+        match self {
+            Range::Any => true,
+            Range::Caret(from) => version >= from && *version < from.next_breaking(),
+            Range::Tilde(from) => version >= from && *version < from.next_minor(),
+            Range::AtLeast(limit) => version >= limit,
+            Range::Above(limit) => version > limit,
+            Range::AtMost(limit) => version <= limit,
+            Range::Below(limit) => version < limit,
+        }
+    }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct Version(Vec<u64>);
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.without_trailing_zeros()
+            .cmp(other.without_trailing_zeros())
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Version {}
 
 impl Version {
     fn parse(text: &str) -> Option<Version> {
@@ -80,6 +115,31 @@ impl Version {
             .map(|number| number.parse().ok())
             .collect::<Option<Vec<u64>>>()
             .map(Version)
+    }
+
+    fn without_trailing_zeros(&self) -> &[u64] {
+        let mut numbers = self.0.as_slice();
+        while let [rest @ .., 0] = numbers {
+            numbers = rest;
+        }
+        numbers
+    }
+
+    fn next_breaking(&self) -> Version {
+        let last = self.0.len() - 1;
+        let first_above_zero = self.0.iter().position(|number| *number > 0);
+        self.raised_at(first_above_zero.unwrap_or(last))
+    }
+
+    fn next_minor(&self) -> Version {
+        let last = self.0.len() - 1;
+        self.raised_at(last.min(1))
+    }
+
+    fn raised_at(&self, position: usize) -> Version {
+        let mut numbers = self.0[..=position].to_vec();
+        numbers[position] = numbers[position].saturating_add(1);
+        Version(numbers)
     }
 }
 
@@ -156,5 +216,53 @@ mod tests {
                 vec!["`^1.x` is not a range, use one like `^1.2`".to_owned()]
             )
         );
+    }
+
+    #[test]
+    fn a_range_contains_the_versions_between_its_limits() {
+        for (range, inside, outside) in [
+            ("*", vec!["0", "0.0.1", "99.1"], vec![]),
+            (
+                "^1.2.3",
+                vec!["1.2.3", "1.2.3.1", "1.10"],
+                vec!["1.2.2", "2", "2.0.0"],
+            ),
+            ("^1", vec!["1", "1.0.0", "1.9"], vec!["0.9", "2"]),
+            (
+                "^0.2.3",
+                vec!["0.2.3", "0.2.10"],
+                vec!["0.2.2", "0.3", "1.0"],
+            ),
+            ("^0.0.19", vec!["0.0.19"], vec!["0.0.18", "0.0.20", "0.1"]),
+            ("^0.0", vec!["0", "0.0.7"], vec!["0.1"]),
+            ("^0", vec!["0.0.1", "0.9"], vec!["1"]),
+            ("~1.2.3", vec!["1.2.3", "1.2.9"], vec!["1.2.2", "1.3"]),
+            ("~1.2", vec!["1.2", "1.2.9"], vec!["1.1", "1.3"]),
+            ("~1", vec!["1", "1.9"], vec!["0.9", "2"]),
+            (">=1.2", vec!["1.2", "1.2.0", "3"], vec!["1.1.9"]),
+            (">1.2", vec!["1.2.1", "3"], vec!["1.2", "1.2.0"]),
+            ("<=1.2", vec!["1.1", "1.2", "1.2.0"], vec!["1.2.1"]),
+            ("<1.2", vec!["1.1.9"], vec!["1.2", "1.2.0"]),
+        ] {
+            let contains = |version| {
+                Range::parse(range)
+                    .unwrap()
+                    .contains(&Version::parse(version).unwrap())
+            };
+            for version in inside {
+                assert!(contains(version), "{range} should contain {version}");
+            }
+            for version in outside {
+                assert!(!contains(version), "{range} should not contain {version}");
+            }
+        }
+    }
+
+    #[test]
+    fn versions_are_compared_by_number() {
+        let version = |text| Version::parse(text).unwrap();
+        assert!(version("1.10") > version("1.9"));
+        assert!(version("1.2.3.1") > version("1.2.3"));
+        assert_eq!(version("1.2"), version("1.2.0"));
     }
 }
