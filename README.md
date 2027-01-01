@@ -101,7 +101,7 @@ nix-shell
 cargo test
 ```
 
-The main repo is [on GitHub](https://github.com/bunny-systems/pnix). Copies elsewhere, such as on Tangled,
+The main repo is [on GitHub](https://github.com/bunny-systems/pnix). Copies elsewhere, such as [on Tangled](https://tangled.org/nimeses.dev/pnix),
 are mirrors. Please report bugs and ideas in the [issues on GitHub](https://github.com/bunny-systems/pnix/issues),
 and open pull requests there too.
 
