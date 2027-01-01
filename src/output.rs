@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use climax::screw::{Color, Renderer, Style, Surface, terminal_width_or_default};
 
 use crate::check::Problem;
-use crate::parallel::AT_ONCE;
 use crate::report::{Group, Part, Row, Tone, amount};
 use crate::update::Progress;
 
@@ -16,6 +15,7 @@ const SPACE: usize = 3;
 const ARROW: &str = " → ";
 const LONGEST_LINE: usize = 80;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const MOST_RUNNING_SHOWN: usize = 8;
 const FRAME: Duration = Duration::from_millis(80);
 
 pub(crate) fn print_sections(sections: &BTreeMap<Group, Vec<Row>>, summary: &str) {
@@ -116,7 +116,7 @@ impl Running {
 
         let step_at = INDENT + widest(self.pins.iter().map(String::as_str)) + SPACE;
         let mut steps = self.steps.iter();
-        for _ in 0..self.pins.len().min(AT_ONCE) {
+        for _ in 0..self.pins.len().min(MOST_RUNNING_SHOWN) {
             page.newline();
             if let Some((pin, step)) = steps.next() {
                 write_at(INDENT, pin, Style::default().bold(), &mut page);
@@ -434,5 +434,17 @@ Failed 2
             page_after(Progress::Done("river".to_owned())),
             "⠋ 1 of 3 pins, 1.6s\n  foot      downloading\n\n"
         );
+    }
+
+    #[test]
+    fn the_progress_stays_small_with_many_pins() {
+        let pins: Vec<String> = (10..30).map(|number| format!("pin-{number}")).collect();
+        let mut running = Running::default();
+        running.update(Progress::Planned(pins.clone()));
+        for pin in pins {
+            running.update(Progress::LookingUp(pin));
+        }
+        let page = running.page(Duration::ZERO).plain_text();
+        assert_eq!(page.lines().count(), 1 + MOST_RUNNING_SHOWN);
     }
 }
