@@ -175,6 +175,8 @@ fn file_name(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
     use crate::collect::collect;
     use crate::temp_folder::TempFolder;
@@ -186,9 +188,16 @@ mod tests {
         fs::write(project.join("pins.nix"), format!("{{ {pins} }}")).unwrap();
         let collected = collect(project).unwrap().collected;
         let empty = Lock::new(BTreeMap::new());
-        update(&collected, &empty, project, &Selection::Everything, false)
-            .unwrap()
-            .lock
+        update(
+            &collected,
+            &empty,
+            project,
+            &Selection::Everything,
+            false,
+            &mpsc::channel().0,
+        )
+        .unwrap()
+        .lock
     }
 
     fn links(state: &TempFolder, repo: &TestRepo) -> BTreeMap<String, PathBuf> {

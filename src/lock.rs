@@ -108,6 +108,7 @@ impl LockEntry {
         declaration: &Declaration,
         old: Option<&LockEntry>,
         project: &Path,
+        on_download: impl Fn(),
     ) -> Result<Created, String> {
         let Found {
             fetcher,
@@ -118,6 +119,9 @@ impl LockEntry {
         let same_commit = old
             .map(|old| &old.locked)
             .filter(|old| commit.is_some() && old.fetch.fetcher == stored_fetcher);
+        if same_commit.is_none() || !pin.patches.is_empty() {
+            on_download();
+        }
         let (hash, date, path) = match same_commit {
             Some(old) => (old.fetch.hash.clone(), old.date, None),
             None => match download(&fetcher)? {
@@ -312,7 +316,7 @@ mod tests {
         let entry = |name: &str| {
             let pin = pins.iter().find(|pin| pin.name == name).unwrap();
             let declared = collected.iter().find(|entry| entry.name == name).unwrap();
-            LockEntry::create(pin, &declared.declaration, None, project)
+            LockEntry::create(pin, &declared.declaration, None, project, || ())
                 .unwrap()
                 .entry
         };

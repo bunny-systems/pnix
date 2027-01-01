@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::mpsc::Sender;
 
 use crate::check::{Problem, check, pin_and_files};
 use crate::collect::Collected;
@@ -29,6 +30,14 @@ pub(crate) enum Outcome {
     Failed(String),
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Progress {
+    Planned(Vec<String>),
+    LookingUp(String),
+    Downloading(String),
+    Done(String),
+}
+
 struct Task<'a> {
     pin: Pin,
     declaration: &'a Declaration,
@@ -42,15 +51,18 @@ pub(crate) fn update(
     project: &Path,
     selection: &Selection,
     force: bool,
+    progress: &Sender<Progress>,
 ) -> Result<Update, Vec<Problem>> {
     let tasks = plan(collected, old, project, selection, force)?;
+    let names = tasks.iter().map(|task| task.pin.name.clone()).collect();
+    tell(progress, Progress::Planned(names));
 
     let (mut pins, mut outcomes) = match selection {
         Selection::Everything => (BTreeMap::new(), all_removed(old)),
         Selection::Only(_) => (old.pins.clone(), BTreeMap::new()),
     };
     let mut not_fixed = BTreeMap::new();
-    for done in in_parallel(&tasks, |task| task.run(project)) {
+    for done in in_parallel(&tasks, |task| task.run(project, progress)) {
         pins.extend(done.entry.map(|entry| (done.name.clone(), entry)));
         outcomes.insert(done.name, done.outcome);
         not_fixed.extend(done.not_fixed);
@@ -60,6 +72,11 @@ pub(crate) fn update(
         outcomes,
         not_fixed,
     })
+}
+
+// Nobody has to listen.
+fn tell(progress: &Sender<Progress>, news: Progress) {
+    let _ = progress.send(news);
 }
 
 // What is still declared replaces its outcome.
@@ -116,12 +133,15 @@ struct Done {
 }
 
 impl Task<'_> {
-    fn run(&self, project: &Path) -> Done {
+    fn run(&self, project: &Path, progress: &Sender<Progress>) -> Done {
+        let name = || self.pin.name.clone();
         let mut not_fixed = BTreeMap::new();
         let (entry, outcome) = match (&self.step, self.old) {
             (Step::Keep(entry), _) => (Some((**entry).clone()), Outcome::Frozen),
             (Step::LookUp, old) => {
-                match LockEntry::create(&self.pin, self.declaration, old, project) {
+                tell(progress, Progress::LookingUp(name()));
+                let on_download = || tell(progress, Progress::Downloading(name()));
+                match LockEntry::create(&self.pin, self.declaration, old, project, on_download) {
                     Ok(Created {
                         entry,
                         not_fixed: reasons,
@@ -134,8 +154,9 @@ impl Task<'_> {
                 }
             }
         };
+        tell(progress, Progress::Done(name()));
         Done {
-            name: self.pin.name.clone(),
+            name: name(),
             entry,
             outcome,
             not_fixed,
@@ -204,6 +225,7 @@ fn next_step(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::mpsc;
 
     use super::*;
     use crate::collect::collect;
@@ -215,7 +237,14 @@ mod tests {
         let project = Path::new(repo.url());
         fs::write(project.join("pins.nix"), format!("{{ {pins} }}")).unwrap();
         let collected = collect(project).unwrap().collected;
-        update(&collected, old, project, &Selection::Everything, force)
+        update(
+            &collected,
+            old,
+            project,
+            &Selection::Everything,
+            force,
+            &mpsc::channel().0,
+        )
     }
 
     fn outcomes(update: &Update) -> Vec<(&str, &Outcome)> {
@@ -280,7 +309,22 @@ mod tests {
         .unwrap();
         let collected = collect(project).unwrap().collected;
         let only_foot = Selection::Only(["foot".to_owned()].into());
-        let second = update(&collected, &first.lock, project, &only_foot, false).unwrap();
+        let second = {
+            let (sender, progress) = mpsc::channel();
+            let update = update(&collected, &first.lock, project, &only_foot, false, &sender);
+            drop(sender);
+            let foot = || "foot".to_owned();
+            assert_eq!(
+                progress.iter().collect::<Vec<_>>(),
+                [
+                    Progress::Planned(vec![foot()]),
+                    Progress::LookingUp(foot()),
+                    Progress::Downloading(foot()),
+                    Progress::Done(foot()),
+                ]
+            );
+            update.unwrap()
+        };
 
         assert_eq!(outcomes(&second), [("foot", &Outcome::Updated)]);
         assert_eq!(commit_of(&second, "foot"), repo.commit());

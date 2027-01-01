@@ -1,6 +1,8 @@
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::thread;
 use std::time::Instant;
 
 use climax::pound::Parse;
@@ -10,8 +12,8 @@ use crate::collect::collect;
 use crate::keep::keep_sources;
 use crate::lock::Lock;
 use crate::nix_files::{self, State};
-use crate::output::{print_line, print_problems, print_rows, print_warning};
-use crate::report::{rows, summary};
+use crate::output::{print_line, print_problems, print_sections, print_warning, show_progress};
+use crate::report::{sections, summary};
 use crate::select::select;
 use crate::update::{Outcome, update};
 
@@ -113,18 +115,30 @@ fn update_pins(
 
     let file = project.join(FOLDER).join(LOCK);
     let old = Lock::read(&file).map_err(one_problem)?;
-    let update = update(&collection.collected, &old, &project, &selection, force)?;
-    if update.lock != old {
-        update.lock.write(&file).map_err(one_problem)?;
-    }
-    let warnings = match state_folder() {
-        Some(state) => keep_sources(&update.lock, &project, &state, &selection),
-        None => vec!["`HOME` is not set".to_owned()],
-    };
+    let (update, warnings) = thread::scope(|scope| {
+        let (sender, progress) = mpsc::channel();
+        scope.spawn(move || show_progress(&progress, start));
+        let update = update(
+            &collection.collected,
+            &old,
+            &project,
+            &selection,
+            force,
+            &sender,
+        )?;
+        if update.lock != old {
+            update.lock.write(&file).map_err(one_problem)?;
+        }
+        let warnings = match state_folder() {
+            Some(state) => keep_sources(&update.lock, &project, &state, &selection),
+            None => vec!["`HOME` is not set".to_owned()],
+        };
+        Ok::<_, Vec<Problem>>((update, warnings))
+    })?;
 
-    print_rows(
-        &rows(&update, &old, links),
-        &summary(&update.outcomes, start.elapsed()),
+    print_sections(
+        &sections(&update, &old, links),
+        &summary(update.outcomes.len(), start.elapsed()),
     );
     for warning in warnings {
         print_warning(&format!("not kept from garbage collection: {warning}"));

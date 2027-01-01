@@ -92,6 +92,8 @@ mod tests {
 
     use serde_json::{Value, json};
 
+    use std::sync::mpsc;
+
     use super::*;
     use crate::collect::collect;
     use crate::lock::Lock;
@@ -108,9 +110,16 @@ mod tests {
         fs::write(project.join("pins.nix"), format!("{{ {pins} }}")).unwrap();
         let collected = collect(project).unwrap().collected;
         let empty = Lock::new(BTreeMap::new());
-        let lock = update(&collected, &empty, project, &Selection::Everything, false)
-            .unwrap()
-            .lock;
+        let lock = update(
+            &collected,
+            &empty,
+            project,
+            &Selection::Everything,
+            false,
+            &mpsc::channel().0,
+        )
+        .unwrap()
+        .lock;
         write(&project.join(".pnix")).unwrap();
         lock.write(&project.join(LOCK)).unwrap();
         lock
@@ -866,7 +875,15 @@ mod tests {
     fn lock_in(project: &Path) {
         let collected = collect(project).unwrap().collected;
         let empty = Lock::new(BTreeMap::new());
-        let update = update(&collected, &empty, project, &Selection::Everything, false).unwrap();
+        let update = update(
+            &collected,
+            &empty,
+            project,
+            &Selection::Everything,
+            false,
+            &mpsc::channel().0,
+        )
+        .unwrap();
         write(&project.join(".pnix")).unwrap();
         update.lock.write(&project.join(LOCK)).unwrap();
     }
