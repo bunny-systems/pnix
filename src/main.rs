@@ -1,7 +1,6 @@
-#![expect(dead_code)]
-
 mod apply;
 mod check;
+mod cli;
 mod collect;
 mod declaration;
 mod discover;
@@ -12,6 +11,7 @@ mod keep;
 mod lock;
 mod nix;
 mod nix_files;
+mod output;
 mod parallel;
 mod patch;
 mod pin;
@@ -20,6 +20,8 @@ mod pull_request;
 mod redirect;
 mod release;
 mod remote;
+mod report;
+mod select;
 mod source_type;
 mod temp_folder;
 #[cfg(test)]
@@ -29,6 +31,8 @@ mod test_server;
 mod update;
 mod version;
 
-fn main() {
-    println!("Hello, world!");
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    cli::run()
 }

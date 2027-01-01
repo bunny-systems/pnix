@@ -141,6 +141,7 @@ mod tests {
                     hash: String::new(),
                 },
                 file: self.patches.path().join(name),
+                not_fixed: None,
             }
         }
 

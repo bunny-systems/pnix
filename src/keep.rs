@@ -10,6 +10,7 @@ use crate::lock::{Lock, Locked};
 use crate::nix;
 use crate::parallel::in_parallel;
 use crate::patch::ReadyPatch;
+use crate::select::Selection;
 
 const KEEP_NIX: &str = include_str!("keep.nix");
 const FETCH_NIX: &str = include_str!("../nix/eval/fetch.nix");
@@ -24,7 +25,12 @@ struct Stored {
 }
 
 // Nix deletes everything that no link leads to when it collects garbage.
-pub(crate) fn keep_sources(lock: &Lock, project: &Path, state: &Path) -> Vec<String> {
+pub(crate) fn keep_sources(
+    lock: &Lock,
+    project: &Path,
+    state: &Path,
+    selection: &Selection,
+) -> Vec<String> {
     let all_projects = state.join("projects");
     let folder = all_projects.join(file_name(&project.to_string_lossy()));
     let pins = folder.join(PINS);
@@ -37,7 +43,11 @@ pub(crate) fn keep_sources(lock: &Lock, project: &Path, state: &Path) -> Vec<Str
         return vec![format!("could not use `{}`: {error}", folder.display())];
     }
 
-    let entries: Vec<_> = lock.pins.iter().collect();
+    let entries: Vec<_> = lock
+        .pins
+        .iter()
+        .filter(|(name, _)| selection.contains(name))
+        .collect();
     in_parallel(&entries, |(name, entry)| {
         keep_pin(&entry.locked, project, &pins.join(file_name(name)))
             .err()
@@ -106,7 +116,11 @@ fn patched_path(
             .iter()
             .cloned()
             .zip(files.iter().cloned())
-            .map(|(locked, file)| ReadyPatch { locked, file })
+            .map(|(locked, file)| ReadyPatch {
+                locked,
+                file,
+                not_fixed: None,
+            })
             .collect();
         build_patched(source, &patches)?;
     }
@@ -172,7 +186,9 @@ mod tests {
         fs::write(project.join("pins.nix"), format!("{{ {pins} }}")).unwrap();
         let collected = collect(project).unwrap().collected;
         let empty = Lock::new(BTreeMap::new());
-        update(&collected, &empty, project, false).unwrap().lock
+        update(&collected, &empty, project, &Selection::Everything, false)
+            .unwrap()
+            .lock
     }
 
     fn links(state: &TempFolder, repo: &TestRepo) -> BTreeMap<String, PathBuf> {
@@ -233,7 +249,7 @@ mod tests {
         let repo = repo_with_a_patch("keep");
         let state = TempFolder::new().unwrap();
         let project = Path::new(repo.url());
-        let keep = |lock: &Lock| keep_sources(lock, project, state.path());
+        let keep = |lock: &Lock| keep_sources(lock, project, state.path(), &Selection::Everything);
 
         let pins = format!("{PATCHED} pins.folder.source = ./.;");
         assert_eq!(keep(&lock(&repo, &pins)), Vec::<String>::new());
@@ -265,7 +281,12 @@ mod tests {
         assert!(patched.exists());
         assert!(!is_kept(&patched));
 
-        let warnings = keep_sources(&lock, Path::new(repo.url()), state.path());
+        let warnings = keep_sources(
+            &lock,
+            Path::new(repo.url()),
+            state.path(),
+            &Selection::Everything,
+        );
         assert_eq!(warnings, Vec::<String>::new());
         assert!(is_kept(&patched));
     }
@@ -276,11 +297,11 @@ mod tests {
         let state = TempFolder::new().unwrap();
         let project = Path::new(repo.url());
         let lock = lock(&repo, PLAIN);
-        keep_sources(&lock, project, state.path());
+        keep_sources(&lock, project, state.path(), &Selection::Everything);
 
         let moved = TempFolder::new().unwrap();
         fs::rename(state.path().join("projects"), moved.path().join("projects")).unwrap();
-        keep_sources(&lock, project, moved.path());
+        keep_sources(&lock, project, moved.path(), &Selection::Everything);
         assert!(is_kept(&links(&moved, &repo)["foot/source"]));
     }
 
@@ -291,7 +312,12 @@ mod tests {
         let lock = lock(&repo, PATCHED);
         fs::write(Path::new(repo.url()).join("fix.patch"), "changed\n").unwrap();
 
-        let warnings = keep_sources(&lock, Path::new(repo.url()), state.path());
+        let warnings = keep_sources(
+            &lock,
+            Path::new(repo.url()),
+            state.path(),
+            &Selection::Everything,
+        );
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].starts_with("foot: "), "{warnings:?}");
         assert!(warnings[0].contains("was changed"), "{warnings:?}");
@@ -303,14 +329,29 @@ mod tests {
         let gone = TestRepo::new("keep-project-gone");
         let gone_folder = state.path().join("projects").join(file_name(gone.url()));
         let empty = Lock::new(BTreeMap::new());
-        keep_sources(&empty, Path::new(gone.url()), state.path());
+        keep_sources(
+            &empty,
+            Path::new(gone.url()),
+            state.path(),
+            &Selection::Everything,
+        );
         assert!(gone_folder.exists());
         drop(gone);
 
         let here = TestRepo::new("keep-project-here");
-        keep_sources(&empty, Path::new(here.url()), state.path());
+        keep_sources(
+            &empty,
+            Path::new(here.url()),
+            state.path(),
+            &Selection::Everything,
+        );
         assert!(!gone_folder.exists());
-        keep_sources(&empty, Path::new(here.url()), state.path());
+        keep_sources(
+            &empty,
+            Path::new(here.url()),
+            state.path(),
+            &Selection::Everything,
+        );
         assert!(links(&state, &here).is_empty());
     }
 

@@ -80,7 +80,10 @@ impl Lock {
         let OnlyFormat { format } =
             serde_json::from_str(text).map_err(|error| error.to_string())?;
         if format != Some(FORMAT) {
-            return Err("was written by another version of pnix".to_owned());
+            return Err(
+                "was written by another version of pnix, delete it and run `pnix update`"
+                    .to_owned(),
+            );
         }
         serde_json::from_str(text).map_err(|error| error.to_string())
     }
@@ -93,13 +96,19 @@ impl Lock {
     }
 }
 
+pub(crate) struct Created {
+    pub(crate) entry: LockEntry,
+    // Why a patch has no fixed url, by its url.
+    pub(crate) not_fixed: BTreeMap<String, String>,
+}
+
 impl LockEntry {
     pub(crate) fn create(
         pin: &Pin,
         declaration: &Declaration,
         old: Option<&LockEntry>,
         project: &Path,
-    ) -> Result<LockEntry, String> {
+    ) -> Result<Created, String> {
         let Found {
             fetcher,
             commit,
@@ -143,7 +152,7 @@ impl LockEntry {
             }
         };
 
-        Ok(LockEntry {
+        let entry = LockEntry {
             declaration: declaration_in(project, declaration),
             locked: Locked {
                 fetch,
@@ -153,7 +162,12 @@ impl LockEntry {
                 patches,
                 patched_hash,
             },
-        })
+        };
+        let not_fixed = ready
+            .into_iter()
+            .filter_map(|patch| Some((patch.locked.name().to_owned(), patch.not_fixed?)))
+            .collect();
+        Ok(Created { entry, not_fixed })
     }
 }
 
@@ -298,7 +312,9 @@ mod tests {
         let entry = |name: &str| {
             let pin = pins.iter().find(|pin| pin.name == name).unwrap();
             let declared = collected.iter().find(|entry| entry.name == name).unwrap();
-            LockEntry::create(pin, &declared.declaration, None, project).unwrap()
+            LockEntry::create(pin, &declared.declaration, None, project)
+                .unwrap()
+                .entry
         };
 
         let release = entry("release");
@@ -410,7 +426,10 @@ mod tests {
         ] {
             assert_eq!(
                 Lock::parse(text),
-                Err("was written by another version of pnix".to_owned())
+                Err(
+                    "was written by another version of pnix, delete it and run `pnix update`"
+                        .to_owned()
+                )
             );
         }
     }

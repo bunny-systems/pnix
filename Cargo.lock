@@ -3,10 +3,34 @@
 version = 4
 
 [[package]]
+name = "caress"
+version = "0.3.1"
+source = "git+https://github.com/manic-systems/climax?rev=31230d89b8c90a32a020376c4d74917647325e0a#31230d89b8c90a32a020376c4d74917647325e0a"
+dependencies = [
+ "pound",
+]
+
+[[package]]
+name = "climax"
+version = "0.0.1"
+source = "git+https://github.com/manic-systems/climax?rev=31230d89b8c90a32a020376c4d74917647325e0a#31230d89b8c90a32a020376c4d74917647325e0a"
+dependencies = [
+ "caress",
+ "pound",
+ "screw",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "libc"
+version = "0.2.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "memchr"
@@ -18,8 +42,37 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "pnix"
 version = "0.1.0"
 dependencies = [
+ "climax",
+ "pound",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pound"
+version = "0.6.2"
+source = "git+https://github.com/manic-systems/climax?rev=31230d89b8c90a32a020376c4d74917647325e0a#31230d89b8c90a32a020376c4d74917647325e0a"
+dependencies = [
+ "pound-derive",
+ "unicode-width",
+]
+
+[[package]]
+name = "pound-derive"
+version = "0.6.2"
+source = "git+https://github.com/manic-systems/climax?rev=31230d89b8c90a32a020376c4d74917647325e0a#31230d89b8c90a32a020376c4d74917647325e0a"
+dependencies = [
+ "pound-derive-impl",
+]
+
+[[package]]
+name = "pound-derive-impl"
+version = "0.6.2"
+source = "git+https://github.com/manic-systems/climax?rev=31230d89b8c90a32a020376c4d74917647325e0a#31230d89b8c90a32a020376c4d74917647325e0a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "venial",
 ]
 
 [[package]]
@@ -38,6 +91,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "screw"
+version = "0.0.1"
+source = "git+https://github.com/manic-systems/climax?rev=31230d89b8c90a32a020376c4d74917647325e0a#31230d89b8c90a32a020376c4d74917647325e0a"
+dependencies = [
+ "libc",
+ "unicode-width",
 ]
 
 [[package]]
@@ -99,6 +161,22 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
+name = "venial"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a42528baceab6c7784446df2a10f4185078c39bf73dc614f154353f1a6b1229"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
 
 [[package]]
 name = "zmij"

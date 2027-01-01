@@ -2,6 +2,7 @@ struct Host {
     name: &'static str,
     has_subgroups: bool,
     archive_url: fn(repo: &str, commit: &str) -> String,
+    compare_path: Option<&'static str>,
 }
 
 const HOSTS: [Host; 5] = [
@@ -9,26 +10,31 @@ const HOSTS: [Host; 5] = [
         name: "github.com",
         has_subgroups: false,
         archive_url: common_archive_url,
+        compare_path: Some("/compare/"),
     },
     Host {
         name: "codeberg.org",
         has_subgroups: false,
         archive_url: common_archive_url,
+        compare_path: Some("/compare/"),
     },
     Host {
         name: "git.sr.ht",
         has_subgroups: false,
         archive_url: common_archive_url,
+        compare_path: None,
     },
     Host {
         name: "tangled.org",
         has_subgroups: false,
         archive_url: common_archive_url,
+        compare_path: None,
     },
     Host {
         name: "gitlab.com",
         has_subgroups: true,
         archive_url: gitlab_archive_url,
+        compare_path: Some("/-/compare/"),
     },
 ];
 
@@ -39,6 +45,12 @@ pub(crate) fn is_repo(source: &str) -> bool {
 pub(crate) fn archive_url(source: &str, commit: &str) -> Option<String> {
     let repo = without_ending(source);
     host_of(repo).map(|host| (host.archive_url)(repo, commit))
+}
+
+pub(crate) fn compare_url(source: &str, from: &str, to: &str) -> Option<String> {
+    let repo = without_ending(source);
+    let path = host_of(repo)?.compare_path?;
+    Some(format!("{repo}{path}{from}...{to}"))
 }
 
 fn host_of(repo: &str) -> Option<&'static Host> {
@@ -126,5 +138,19 @@ mod tests {
             assert!(!is_repo(source), "{source}");
             assert_eq!(archive_url(source, "c0"), None, "{source}");
         }
+    }
+
+    #[test]
+    fn some_hosts_have_a_page_that_compares_commits() {
+        assert_eq!(
+            compare_url("https://github.com/foo/bar.git", "a", "b").as_deref(),
+            Some("https://github.com/foo/bar/compare/a...b")
+        );
+        assert_eq!(
+            compare_url("https://gitlab.com/foo/bar/baz", "a", "b").as_deref(),
+            Some("https://gitlab.com/foo/bar/baz/-/compare/a...b")
+        );
+        assert_eq!(compare_url("https://git.sr.ht/~foo/bar", "a", "b"), None);
+        assert_eq!(compare_url("https://example.org/foo/bar", "a", "b"), None);
     }
 }

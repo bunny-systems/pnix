@@ -60,7 +60,9 @@ impl SourceType {
         problems: &mut Vec<String>,
     ) -> Option<SourceType> {
         let Some(source) = &declaration.source else {
-            problems.push("`source` is missing".to_owned());
+            if !declaration.has_other_name_for_source() {
+                problems.push("`source` is missing".to_owned());
+            }
             return None;
         };
         if let Some(problem) = quoted_path(source) {

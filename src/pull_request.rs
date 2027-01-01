@@ -163,7 +163,7 @@ fn first_and_last_commit(file: &Path) -> Result<Option<(String, String)>, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::patch::{LockedPatch, Patch};
+    use crate::patch::{LockedPatch, Patch, ReadyPatch};
     use crate::test_repo::TestRepo;
 
     #[test]
@@ -243,12 +243,13 @@ mod tests {
             format!("file://{}", self.path(&format!("compare/{name}")))
         }
 
-        fn lock(&self, old: &[LockedPatch]) -> LockedPatch {
+        fn ready(&self, old: &[LockedPatch]) -> ReadyPatch {
             let url = format!("file://{}", self.path("pull/12.diff"));
-            Patch::Url(url)
-                .lock(old, Path::new("/project"))
-                .unwrap()
-                .locked
+            Patch::Url(url).lock(old, Path::new("/project")).unwrap()
+        }
+
+        fn lock(&self, old: &[LockedPatch]) -> LockedPatch {
+            self.ready(old).locked
         }
     }
 
@@ -280,10 +281,23 @@ mod tests {
 
         let other = "--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-one\n+other\n";
         fs::write(fixed.trim_start_matches("file://"), other).unwrap();
-        assert_eq!(forge.lock(&[]).name(), pull_request);
+        let different = forge.ready(&[]);
+        assert_eq!(different.locked.name(), pull_request);
+        assert_eq!(different.not_fixed, None);
+    }
 
+    #[test]
+    fn a_pull_request_without_a_reachable_fixed_url_says_why() {
+        let forge = Forge::new("pull-request-unreachable");
+        let base = forge.repo.commit();
+        forge.push("two");
+        let fixed = forge.publish(&base);
         fs::remove_file(fixed.trim_start_matches("file://")).unwrap();
-        assert_eq!(forge.lock(&[]).name(), pull_request);
+
+        let unreachable = forge.ready(&[]);
+        let pull_request = format!("file://{}", forge.path("pull/12.diff"));
+        assert_eq!(unreachable.locked.name(), pull_request);
+        assert!(unreachable.not_fixed.unwrap().contains("compare/"));
     }
 
     #[test]

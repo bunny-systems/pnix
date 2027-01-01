@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::process::Command;
 
 pub(crate) fn run(command: &mut Command) -> Result<String, String> {
@@ -13,5 +14,9 @@ pub(crate) fn run(command: &mut Command) -> Result<String, String> {
 
 pub(crate) fn not_started(command: &Command, error: &std::io::Error) -> String {
     let program = command.get_program().display();
-    format!("could not run `{program}`: {error}")
+    if error.kind() == ErrorKind::NotFound {
+        format!("needs the program `{program}`, which is not installed")
+    } else {
+        format!("could not run `{program}`: {error}")
+    }
 }

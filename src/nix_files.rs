@@ -1,5 +1,7 @@
-use std::fs;
 use std::path::Path;
+use std::{fs, io};
+
+const OUR_HEADERS: [&str; 2] = ["# Written by pnix", "# pnix-managed."];
 
 const FILES: [(&str, &str); 12] = [
     ("default.nix", include_str!("../nix/default.nix")),
@@ -25,6 +27,36 @@ const FILES: [(&str, &str); 12] = [
     ("eval/source.nix", include_str!("../nix/eval/source.nix")),
 ];
 
+// The only file that knows the format of the lock.
+const READS_THE_LOCK: &str = "eval/lock.nix";
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum State {
+    Missing,
+    DoesNotFit,
+    Outdated,
+    Current,
+}
+
+pub(crate) fn state(folder: &Path) -> State {
+    let is_current = |(name, content): &(&str, &str)| {
+        fs::read_to_string(folder.join(name)).is_ok_and(|found| found == *content)
+    };
+    if !folder.join("default.nix").exists() {
+        State::Missing
+    } else if FILES.iter().all(is_current) {
+        State::Current
+    } else if FILES
+        .iter()
+        .filter(|(name, _)| *name == READS_THE_LOCK)
+        .all(is_current)
+    {
+        State::Outdated
+    } else {
+        State::DoesNotFit
+    }
+}
+
 pub(crate) fn write(folder: &Path) -> Result<(), String> {
     fs::create_dir_all(folder.join("eval"))
         .map_err(|error| format!("could not create `{}`: {error}", folder.display()))?;
@@ -32,6 +64,22 @@ pub(crate) fn write(folder: &Path) -> Result<(), String> {
         let file = folder.join(name);
         fs::write(&file, content)
             .map_err(|error| format!("could not write `{}`: {error}", file.display()))?;
+    }
+    remove_old_files(&folder.join("eval"))
+        .map_err(|error| format!("could not clean up `{}`: {error}", folder.display()))
+}
+
+fn remove_old_files(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let file = entry?.path();
+        let is_used = FILES.iter().any(|(name, _)| file.ends_with(name));
+        let is_ours = || {
+            fs::read_to_string(&file)
+                .is_ok_and(|text| OUR_HEADERS.iter().any(|header| text.starts_with(header)))
+        };
+        if !is_used && is_ours() {
+            fs::remove_file(&file)?;
+        }
     }
     Ok(())
 }
@@ -48,6 +96,7 @@ mod tests {
     use crate::collect::collect;
     use crate::lock::Lock;
     use crate::nix;
+    use crate::select::Selection;
     use crate::test_repo::TestRepo;
     use crate::test_server::TestServer;
     use crate::update::update;
@@ -59,7 +108,9 @@ mod tests {
         fs::write(project.join("pins.nix"), format!("{{ {pins} }}")).unwrap();
         let collected = collect(project).unwrap().collected;
         let empty = Lock::new(BTreeMap::new());
-        let lock = update(&collected, &empty, project, false).unwrap().lock;
+        let lock = update(&collected, &empty, project, &Selection::Everything, false)
+            .unwrap()
+            .lock;
         write(&project.join(".pnix")).unwrap();
         lock.write(&project.join(LOCK)).unwrap();
         lock
@@ -413,6 +464,9 @@ mod tests {
         let clone = checkout.path().join("clone");
         tool.git(&["clone", "--quiet", tool.url(), &clone.to_string_lossy()]);
         fs::remove_dir_all(clone.join(".git")).unwrap();
+        let clone_hash = nar_hash(&clone);
+        fs::remove_file(clone.join("secret")).unwrap();
+        let exported_hash = nar_hash(&clone);
 
         // Nix cannot download it here, so it has to be in the store already.
         let single = checkout.path().join("source");
@@ -425,12 +479,13 @@ mod tests {
                 "top": { "inputs": {
                     "tool": "tool", "file": "file", "same": ["tool"], "me": [],
                     "deep": ["tool", "near"], "odd": "odd",
+                    "exported": "exported",
                 } },
                 "tool": {
                     "inputs": { "near": "near", "top": [], "tool": ["file"] },
                     "locked": {
                         "type": "git", "url": format!("file://{}", tool.url()), "rev": commit,
-                        "revCount": 7, "dir": "sub", "lastModified": 86400, "narHash": nar_hash(&clone),
+                        "revCount": 7, "dir": "sub", "lastModified": 86400, "narHash": clone_hash,
                     },
                 },
                 "near": {
@@ -443,6 +498,13 @@ mod tests {
                     "locked": {
                         "type": "file", "url": "https://foot.invalid/file",
                         "narHash": nar_hash(&single),
+                    },
+                },
+                "exported": {
+                    "flake": false,
+                    "locked": {
+                        "type": "git", "url": format!("file://{}", tool.url()), "rev": commit,
+                        "exportIgnore": true, "narHash": exported_hash,
                     },
                 },
                 "odd": { "locked": { "type": "mercurial", "narHash": "" } },
@@ -464,7 +526,10 @@ mod tests {
                     file = builtins.readFile inputs.file;
                     tool = { inherit (inputs.tool) rev revCount lastModifiedDate; };
                     toolPath = inputs.tool.outPath == "${inputs.tool.sourceInfo}/sub";
-                    exportIgnore = builtins.pathExists "${inputs.tool.sourceInfo}/secret";
+                    hasSecret = map (input: builtins.pathExists "${input}/secret") [
+                      inputs.tool.sourceInfo
+                      inputs.exported
+                    ];
                     same = inputs.same.outPath == inputs.tool.outPath;
                     me = inputs.me.outPath == sources.foot.outPath && inputs.tool.inputs.top.seen ? file;
                     near = inputs.deep.outPath == "${inputs.tool}/./near" && inputs.deep._type == "flake";
@@ -475,7 +540,7 @@ mod tests {
                 "file": "one file",
                 "tool": { "rev": commit, "revCount": 7, "lastModifiedDate": "19700102000000" },
                 "toolPath": true,
-                "exportIgnore": true,
+                "hasSecret": [true, false],
                 "same": true,
                 "me": true,
                 "near": true,
@@ -801,7 +866,7 @@ mod tests {
     fn lock_in(project: &Path) {
         let collected = collect(project).unwrap().collected;
         let empty = Lock::new(BTreeMap::new());
-        let update = update(&collected, &empty, project, false).unwrap();
+        let update = update(&collected, &empty, project, &Selection::Everything, false).unwrap();
         write(&project.join(".pnix")).unwrap();
         update.lock.write(&project.join(LOCK)).unwrap();
     }
@@ -880,5 +945,38 @@ mod tests {
         }
         let wrong = evaluate_with(&repo, "{ replace.bar = ./.; }", "sources.foo.outPath");
         assert!(wrong.unwrap_err().contains("`replace.bar` is not a pin"));
+    }
+
+    #[test]
+    fn init_only_replaces_its_own_files() {
+        let temp = TempFolder::new().unwrap();
+        let folder = temp.path().join(".pnix");
+        assert_eq!(state(&folder), State::Missing);
+        write(&folder).unwrap();
+        assert_eq!(state(&folder), State::Current);
+
+        let eval = folder.join("eval");
+        fs::write(
+            eval.join("resolve.nix"),
+            "# pnix-managed. delete this line\n{ }",
+        )
+        .unwrap();
+        fs::write(eval.join("mine.nix"), "{ }").unwrap();
+        fs::write(eval.join("date.nix"), "changed").unwrap();
+        assert_eq!(state(&folder), State::Outdated);
+        fs::write(eval.join("lock.nix"), "changed").unwrap();
+        assert_eq!(state(&folder), State::DoesNotFit);
+
+        write(&folder).unwrap();
+        assert_eq!(state(&folder), State::Current);
+        assert!(!eval.join("resolve.nix").exists());
+        assert!(eval.join("mine.nix").exists());
+    }
+
+    #[test]
+    fn every_file_says_who_wrote_it() {
+        for (name, content) in FILES {
+            assert!(content.starts_with(OUR_HEADERS[0]), "{name}");
+        }
     }
 }

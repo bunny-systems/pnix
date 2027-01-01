@@ -4,14 +4,18 @@ use std::path::Path;
 use crate::check::{Problem, check, pin_and_files};
 use crate::collect::Collected;
 use crate::declaration::Declaration;
-use crate::lock::{Lock, LockEntry, declaration_in};
+use crate::lock::{Created, Lock, LockEntry, declaration_in};
+use crate::nix::hash_file;
 use crate::parallel::in_parallel;
+use crate::patch::LockedPatch;
 use crate::pin::Pin;
+use crate::select::Selection;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Update {
     pub(crate) lock: Lock,
     pub(crate) outcomes: BTreeMap<String, Outcome>,
+    pub(crate) not_fixed: BTreeMap<String, String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -36,35 +40,47 @@ pub(crate) fn update(
     collected: &[Collected],
     old: &Lock,
     project: &Path,
+    selection: &Selection,
     force: bool,
 ) -> Result<Update, Vec<Problem>> {
-    let tasks = plan(collected, old, project, force)?;
+    let tasks = plan(collected, old, project, selection, force)?;
 
-    let mut pins = BTreeMap::new();
-    let mut outcomes: BTreeMap<String, Outcome> = old
-        .pins
-        .keys()
-        .map(|name| (name.clone(), Outcome::Removed))
-        .collect();
-    for (name, entry, outcome) in in_parallel(&tasks, |task| task.run(project)) {
-        pins.extend(entry.map(|entry| (name.clone(), entry)));
-        outcomes.insert(name, outcome);
+    let (mut pins, mut outcomes) = match selection {
+        Selection::Everything => (BTreeMap::new(), all_removed(old)),
+        Selection::Only(_) => (old.pins.clone(), BTreeMap::new()),
+    };
+    let mut not_fixed = BTreeMap::new();
+    for done in in_parallel(&tasks, |task| task.run(project)) {
+        pins.extend(done.entry.map(|entry| (done.name.clone(), entry)));
+        outcomes.insert(done.name, done.outcome);
+        not_fixed.extend(done.not_fixed);
     }
     Ok(Update {
         lock: Lock::new(pins),
         outcomes,
+        not_fixed,
     })
+}
+
+// What is still declared replaces its outcome.
+fn all_removed(old: &Lock) -> BTreeMap<String, Outcome> {
+    old.pins
+        .keys()
+        .map(|name| (name.clone(), Outcome::Removed))
+        .collect()
 }
 
 fn plan<'a>(
     collected: &'a [Collected],
     old: &'a Lock,
     project: &Path,
+    selection: &Selection,
     force: bool,
 ) -> Result<Vec<Task<'a>>, Vec<Problem>> {
     let mut tasks = Vec::new();
     let mut problems = Vec::new();
-    for pin in check(collected)? {
+    let pins = check(collected)?;
+    for pin in pins.into_iter().filter(|pin| selection.contains(&pin.name)) {
         let entries: Vec<&Collected> = collected
             .iter()
             .filter(|entry| entry.name == pin.name)
@@ -92,13 +108,25 @@ fn plan<'a>(
     }
 }
 
+struct Done {
+    name: String,
+    entry: Option<LockEntry>,
+    outcome: Outcome,
+    not_fixed: BTreeMap<String, String>,
+}
+
 impl Task<'_> {
-    fn run(&self, project: &Path) -> (String, Option<LockEntry>, Outcome) {
+    fn run(&self, project: &Path) -> Done {
+        let mut not_fixed = BTreeMap::new();
         let (entry, outcome) = match (&self.step, self.old) {
             (Step::Keep(entry), _) => (Some((**entry).clone()), Outcome::Frozen),
             (Step::LookUp, old) => {
                 match LockEntry::create(&self.pin, self.declaration, old, project) {
-                    Ok(entry) => {
+                    Ok(Created {
+                        entry,
+                        not_fixed: reasons,
+                    }) => {
+                        not_fixed = reasons;
                         let outcome = outcome(old, &entry);
                         (Some(entry), outcome)
                     }
@@ -106,7 +134,12 @@ impl Task<'_> {
                 }
             }
         };
-        (self.pin.name.clone(), entry, outcome)
+        Done {
+            name: self.pin.name.clone(),
+            entry,
+            outcome,
+            not_fixed,
+        }
     }
 }
 
@@ -117,6 +150,19 @@ fn outcome(old: Option<&LockEntry>, new: &LockEntry) -> Outcome {
         Some(old) if old.declaration != new.declaration => Outcome::DeclarationChanged,
         Some(_) => Outcome::Unchanged,
     }
+}
+
+fn changed_patch_files<'a>(
+    patches: &'a [LockedPatch],
+    project: &Path,
+) -> impl Iterator<Item = &'a str> {
+    patches.iter().filter_map(move |patch| match patch {
+        LockedPatch::File { path, hash } => {
+            let is_same = hash_file(&project.join(path)).is_ok_and(|now| now == *hash);
+            (!is_same).then_some(path.as_str())
+        }
+        LockedPatch::Url { .. } => None,
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -138,7 +184,10 @@ fn next_step(
     };
 
     let declaration = declaration_in(project, declaration);
-    let changed = declaration.changed_download(&old.declaration);
+    let mut changed = declaration.changed_download(&old.declaration);
+    if !changed.contains(&"patches") {
+        changed.extend(changed_patch_files(&old.locked.patches, project));
+    }
     if changed.is_empty() {
         Ok(Step::Keep(Box::new(LockEntry {
             declaration,
@@ -166,7 +215,7 @@ mod tests {
         let project = Path::new(repo.url());
         fs::write(project.join("pins.nix"), format!("{{ {pins} }}")).unwrap();
         let collected = collect(project).unwrap().collected;
-        update(&collected, old, project, force)
+        update(&collected, old, project, &Selection::Everything, force)
     }
 
     fn outcomes(update: &Update) -> Vec<(&str, &Outcome)> {
@@ -216,6 +265,31 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_selected_stays_as_it_is() {
+        let repo = TestRepo::new("update-selected");
+        let three = ["foot", "other", "gone"]
+            .map(|name| format!(r#"pins.{name} = {{ source = ./.; type = "git"; }};"#));
+        let first = run(&repo, &three.concat(), &empty_lock(), false).unwrap();
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+
+        let project = Path::new(repo.url());
+        fs::write(
+            project.join("pins.nix"),
+            format!("{{ {} {} }}", three[0], three[1]),
+        )
+        .unwrap();
+        let collected = collect(project).unwrap().collected;
+        let only_foot = Selection::Only(["foot".to_owned()].into());
+        let second = update(&collected, &first.lock, project, &only_foot, false).unwrap();
+
+        assert_eq!(outcomes(&second), [("foot", &Outcome::Updated)]);
+        assert_eq!(commit_of(&second, "foot"), repo.commit());
+        for name in ["other", "gone"] {
+            assert_eq!(second.lock.pins[name], first.lock.pins[name]);
+        }
+    }
+
+    #[test]
     fn a_failed_pin_keeps_its_old_state_and_the_others_continue() {
         let repo = TestRepo::new("update-failed");
         let first = run(&repo, SELF, &empty_lock(), false).unwrap();
@@ -256,6 +330,37 @@ mod tests {
         let forced = run(&repo, frozen, &held.lock, true).unwrap();
         assert_eq!(outcomes(&forced), [("foot", &Outcome::Updated)]);
         assert_eq!(commit_of(&forced, "foot"), repo.commit());
+    }
+
+    #[test]
+    fn a_frozen_pin_notices_changes_of_its_patch_files() {
+        let repo = TestRepo::new("update-frozen-patch");
+        let project = Path::new(repo.url());
+        let write = |line: &str| {
+            let diff = format!("--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-one\n+{line}\n");
+            fs::write(project.join("fix.patch"), diff).unwrap();
+        };
+        fs::write(project.join("foot"), "one\n").unwrap();
+        repo.git(&["add", "foot"]);
+        repo.git(&["commit", "--quiet", "--message=foot"]);
+        write("two");
+
+        let frozen = r#"pins.foot = {
+            source = ./.; type = "git"; patches = [ ./fix.patch ]; frozen = true;
+        };"#;
+        let first = run(&repo, frozen, &empty_lock(), false).unwrap();
+        let held = run(&repo, frozen, &first.lock, false).unwrap();
+        assert_eq!(outcomes(&held), [("foot", &Outcome::Frozen)]);
+
+        write("three");
+        let edited = run(&repo, frozen, &first.lock, false).unwrap_err();
+        assert_eq!(edited[0].details[0], "is frozen, but `./fix.patch` changed");
+        let forced = run(&repo, frozen, &first.lock, true).unwrap();
+        assert_eq!(outcomes(&forced), [("foot", &Outcome::Updated)]);
+
+        fs::remove_file(project.join("fix.patch")).unwrap();
+        let deleted = run(&repo, frozen, &first.lock, false).unwrap_err();
+        assert_eq!(deleted[0].details, edited[0].details);
     }
 
     #[test]

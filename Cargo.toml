@@ -2,7 +2,11 @@
 name = "pnix"
 version = "0.1.0"
 edition = "2024"
+license = "EUPL-1.2"
+description = "Pins for Nix, declared in Nix"
 
 [dependencies]
+climax = { git = "https://github.com/manic-systems/climax", rev = "31230d89b8c90a32a020376c4d74917647325e0a", default-features = false, features = ["complete", "derive", "render"] }
+pound = { git = "https://github.com/manic-systems/climax", rev = "31230d89b8c90a32a020376c4d74917647325e0a" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

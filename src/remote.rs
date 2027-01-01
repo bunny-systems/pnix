@@ -42,7 +42,7 @@ fn fetch_commit(url: &str, fetched: &str, depth: u32, wanted: &str) -> Result<St
 }
 
 fn git(command: &mut Command) -> Result<String, String> {
-    run(command.env("GIT_TERMINAL_PROMPT", "0"))
+    run(command.env("GIT_TERMINAL_PROMPT", "0")).map_err(|error| explain(&error))
 }
 
 pub(crate) fn list_tags(url: &str) -> Result<BTreeMap<String, String>, String> {
@@ -51,6 +51,17 @@ pub(crate) fn list_tags(url: &str) -> Result<BTreeMap<String, String>, String> {
         .into_iter()
         .filter_map(|(name, commit)| Some((name.strip_prefix("refs/tags/")?.to_owned(), commit)))
         .collect())
+}
+
+// Servers do not say whether a repo is missing or private, and git then asks for a password.
+fn explain(error: &str) -> String {
+    let asks_for_password = error.contains("could not read Username");
+    let is_missing = error.contains("repository '") && error.ends_with("not found");
+    if asks_for_password || is_missing {
+        "the repo does not exist or is private".to_owned()
+    } else {
+        error.strip_prefix("fatal: ").unwrap_or(error).to_owned()
+    }
 }
 
 fn parse_refs(output: &str) -> BTreeMap<String, String> {
@@ -79,6 +90,25 @@ mod tests {
             .iter()
             .map(|(name, commit)| ((*name).to_owned(), (*commit).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn a_missing_repo_is_explained() {
+        let missing = "the repo does not exist or is private";
+        assert_eq!(
+            explain(
+                "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+            ),
+            missing
+        );
+        assert_eq!(
+            explain("fatal: repository 'https://foo/' not found"),
+            missing
+        );
+        assert_eq!(
+            explain("fatal: unable to access 'https://foo/': Could not resolve host: foo"),
+            "unable to access 'https://foo/': Could not resolve host: foo"
+        );
     }
 
     #[test]
@@ -153,7 +183,7 @@ mod tests {
     fn a_missing_branch_is_not_an_error() {
         let repo = TestRepo::new("missing-branch");
         assert_eq!(
-            list_refs(&["--branches", "--", repo.url(), "refs/heads/nope"]),
+            list_refs(&["--heads", "--", repo.url(), "refs/heads/nope"]),
             Ok(BTreeMap::new())
         );
     }

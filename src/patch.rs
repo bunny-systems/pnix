@@ -36,6 +36,7 @@ impl LockedPatch {
 pub(crate) struct ReadyPatch {
     pub(crate) locked: LockedPatch,
     pub(crate) file: PathBuf,
+    pub(crate) not_fixed: Option<String>,
 }
 
 impl Patch {
@@ -46,12 +47,14 @@ impl Patch {
                     download(&Fetcher::FetchUrl { url: url.clone() })?
                         .ok_or_else(|| format!("patch `{url}` was not downloaded"))?;
                 check_diff(url, &path)?;
+                let (url, not_fixed) = match fixed_url(url, &hash, old) {
+                    Ok(fixed) => (fixed.unwrap_or_else(|| url.clone()), None),
+                    Err(error) => (url.clone(), Some(error)),
+                };
                 Ok(ReadyPatch {
-                    locked: LockedPatch::Url {
-                        url: locked_url(url, &hash, old),
-                        hash,
-                    },
+                    locked: LockedPatch::Url { url, hash },
                     file: path,
+                    not_fixed,
                 })
             }
             Patch::File(file) => {
@@ -62,6 +65,7 @@ impl Patch {
                 Ok(ReadyPatch {
                     locked: LockedPatch::File { path, hash },
                     file: file.clone(),
+                    not_fixed: None,
                 })
             }
         }
@@ -84,9 +88,9 @@ impl Patch {
     }
 }
 
-fn locked_url(url: &str, hash: &str, old: &[LockedPatch]) -> String {
+fn fixed_url(url: &str, hash: &str, old: &[LockedPatch]) -> Result<Option<String>, String> {
     let Some(pull_request) = PullRequest::parse(url) else {
-        return url.to_owned();
+        return Ok(None);
     };
     let already_fixed = old.iter().find_map(|patch| match patch {
         LockedPatch::Url { url, hash: old } if old == hash && pull_request.is_fixed_url(url) => {
@@ -94,9 +98,10 @@ fn locked_url(url: &str, hash: &str, old: &[LockedPatch]) -> String {
         }
         LockedPatch::Url { .. } | LockedPatch::File { .. } => None,
     });
-    already_fixed
-        .or_else(|| pull_request.fixed_url(hash).ok().flatten())
-        .unwrap_or_else(|| url.to_owned())
+    match already_fixed {
+        Some(url) => Ok(Some(url)),
+        None => pull_request.fixed_url(hash),
+    }
 }
 
 fn check_diff(name: &str, file: &Path) -> Result<(), String> {

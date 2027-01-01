@@ -82,6 +82,12 @@ impl Declaration {
         }
     }
 
+    pub(crate) fn has_other_name_for_source(&self) -> bool {
+        ["url", "path", "channel"]
+            .iter()
+            .any(|&name| self.unknown.contains_key(name))
+    }
+
     pub(crate) fn check_unknown_fields(&self, problems: &mut Vec<String>) {
         for field in self.unknown.keys() {
             match field.as_str() {
