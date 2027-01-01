@@ -84,7 +84,7 @@ impl Git {
             Pick::Version(version_pick) => return self.find_newest(version_pick),
             Pick::DefaultBranch => return Ok((default_commit(&self.source)?, None)),
             Pick::Branch(branch) => (
-                "--branches",
+                "--heads",
                 format!("refs/heads/{branch}"),
                 None,
                 format!("there is no branch `{branch}`"),
