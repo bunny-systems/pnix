@@ -10,3 +10,4 @@ climax = { git = "https://github.com/manic-systems/climax", rev = "31230d89b8c90
 pound = { git = "https://github.com/manic-systems/climax", rev = "31230d89b8c90a32a020376c4d74917647325e0a" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+signal-hook = "0.4.7"

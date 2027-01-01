@@ -25,6 +25,7 @@ mod remote;
 mod report;
 mod select;
 mod source_type;
+mod stop;
 mod temp_folder;
 #[cfg(test)]
 mod test_repo;

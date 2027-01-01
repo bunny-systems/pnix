@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::env;
-use std::io::{self, BufWriter, IsTerminal, Write};
+use std::io::{self, BufWriter, IsTerminal, Stderr, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use climax::screw::{Color, Position, Renderer, Style, Surface, terminal_width_or_default};
@@ -18,6 +19,10 @@ const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const MOST_RUNNING_SHOWN: usize = 8;
 const FRAME: Duration = Duration::from_millis(80);
 
+type Display = Option<Renderer<BufWriter<Stderr>>>;
+
+static DISPLAY: Mutex<Display> = Mutex::new(None);
+
 pub(crate) fn print_sections(sections: &BTreeMap<Group, Vec<Row>>, summary: &str) {
     let line_width = terminal_width_or_default().min(LONGEST_LINE);
     let mut page = sections_page(sections, line_width);
@@ -33,7 +38,8 @@ pub(crate) fn show_progress(progress: &Receiver<Progress>, start: Instant) {
     }
     let has_colours = has_colours(&stream);
     // In one piece, or the cursor can be seen moving while a frame is drawn.
-    let mut renderer = Renderer::new(BufWriter::new(stream)).width(terminal_width_or_default());
+    let renderer = Renderer::new(BufWriter::new(stream)).width(terminal_width_or_default());
+    *display() = Some(renderer);
     let mut running = Running::default();
     loop {
         match progress.recv_timeout(FRAME) {
@@ -49,10 +55,25 @@ pub(crate) fn show_progress(progress: &Receiver<Progress>, start: Instant) {
                 row: last_row,
                 col: 0,
             });
-            let _ = renderer.draw_surface(page);
+            if let Some(renderer) = display().as_mut() {
+                let _ = renderer.draw_surface(page);
+            }
         }
     }
-    let _ = renderer.clear();
+    drop(clear_progress());
+}
+
+// Nothing is drawn while the result is held.
+pub(crate) fn clear_progress() -> MutexGuard<'static, Display> {
+    let mut display = display();
+    if let Some(mut renderer) = display.take() {
+        let _ = renderer.clear();
+    }
+    display
+}
+
+fn display() -> MutexGuard<'static, Display> {
+    DISPLAY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) fn print_line(text: &str) {

@@ -4,7 +4,7 @@ use std::process::Command;
 
 use crate::nix::{hash_folder, store_folder};
 use crate::patch::ReadyPatch;
-use crate::program::{not_started, run};
+use crate::program::{output_of, run};
 use crate::temp_folder::TempFolder;
 
 #[derive(Debug, PartialEq)]
@@ -93,9 +93,7 @@ fn run_patch(
         .current_dir(folder)
         .env("LC_ALL", "C");
 
-    let output = command
-        .output()
-        .map_err(|error| not_started(&command, &error))?;
+    let output = output_of(&mut command)?;
     if output.status.success() {
         return Ok(Ok(()));
     }

@@ -18,6 +18,7 @@ use crate::nix_files::{self, State};
 use crate::output::{print_line, print_problems, print_sections, print_warning, show_progress};
 use crate::report::{sections, summary};
 use crate::select::{Selection, select};
+use crate::stop::clean_up_when_stopped;
 use crate::typo::closest;
 use crate::update::{Action, Outcome, Progress, tell, update};
 
@@ -79,6 +80,9 @@ enum Command {
 pub(crate) fn run() -> ExitCode {
     let mut result = Ok(ExitCode::SUCCESS);
     let parsed = climax::run(|_, command: Command| {
+        if let Err(error) = clean_up_when_stopped() {
+            print_warning(&error);
+        }
         result = match command {
             Command::Init => init(),
             Command::Update {
