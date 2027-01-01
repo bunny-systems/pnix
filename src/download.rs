@@ -93,6 +93,42 @@ mod tests {
     }
 
     #[test]
+    fn the_nix_files_download_as_little_of_a_repo() {
+        let fetch_nix = include_str!("../nix/eval/fetch.nix");
+        let is_shallow = |version: &str| {
+            let expression = format!(
+                r#"
+                let
+                  nix = builtins;
+                in
+                let
+                  builtins = nix // {{
+                    nixVersion = "{version}";
+                    fetchGit = arguments: {{
+                      outPath = arguments.shallow;
+                      narHash = null;
+                    }};
+                  }};
+                  fetcher = {{
+                    kind = "fetchGit";
+                    url = "https://example.org/foot";
+                    rev = "fb9a580";
+                    submodules = true;
+                  }};
+                in
+                [
+                  (({DOWNLOAD_NIX}) {{ fetcher = builtins.toJSON fetcher; }}).path
+                  (({fetch_nix}) {{ project = /.; }} (fetcher // {{ hash = null; }}))
+                ]
+                "#
+            );
+            nix::evaluate(&expression, &[], &[]).unwrap()
+        };
+        assert_eq!(is_shallow("2.19.7").trim(), "[false,false]");
+        assert_eq!(is_shallow("2.20.0").trim(), "[true,true]");
+    }
+
+    #[test]
     fn a_placeholder_date_is_left_out() {
         let repo = repo_with_a_file("download-date");
         repo.git(&[

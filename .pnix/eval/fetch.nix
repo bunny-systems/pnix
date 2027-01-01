@@ -45,6 +45,8 @@ let
           url = localUrl url;
           narHash = hash;
           allRefs = isBefore220;
+          # Has to be the same as in `src/download.nix`, or Nix downloads the repo again.
+          shallow = !isBefore220;
           # Otherwise Nix asks the server for the default branch every time.
           ref = "HEAD";
         }

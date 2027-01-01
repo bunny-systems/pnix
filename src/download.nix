@@ -20,7 +20,16 @@ in
 {
   fetchTarball = sourceOf (builtins.fetchTree (arguments // { type = "tarball"; }));
   # Without `ref`, Nix asks the server for the default branch.
-  fetchGit = sourceOf (builtins.fetchGit (arguments // { ref = "HEAD"; }));
+  fetchGit = sourceOf (
+    builtins.fetchGit (
+      arguments
+      // {
+        ref = "HEAD";
+        # The same as in `nix/eval/fetch.nix`, or Nix downloads the repo again.
+        shallow = builtins.compareVersions builtins.nixVersion "2.20" >= 0;
+      }
+    )
+  );
   fetchurl = rec {
     path = builtins.fetchurl { # nib: ignore[unpinned-fetch]
       inherit (arguments) url;
