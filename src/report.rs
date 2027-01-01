@@ -45,10 +45,10 @@ impl Group {
     fn of(outcome: &Outcome, action: Action) -> Group {
         match (outcome, action) {
             (Outcome::New, _) => Group::New,
-            (Outcome::Updated, Action::Update { .. }) => Group::Updated,
+            (Outcome::Updated, Action::Update | Action::Force | Action::Stay) => Group::Updated,
             (Outcome::Updated, Action::Look) => Group::Outdated,
             (Outcome::DeclarationChanged, _) => Group::DeclaredDifferently,
-            (Outcome::Unchanged, Action::Update { .. }) => Group::Unchanged,
+            (Outcome::Unchanged, Action::Update | Action::Force | Action::Stay) => Group::Unchanged,
             (Outcome::Unchanged, Action::Look) => Group::UpToDate,
             (Outcome::Frozen, _) => Group::Frozen,
             (Outcome::Removed, _) => Group::Removed,
@@ -105,7 +105,7 @@ pub(crate) fn sections(
 
 pub(crate) fn summary(pins: usize, took: Duration, action: Action) -> String {
     let ending = match action {
-        Action::Update { .. } => "",
+        Action::Update | Action::Force | Action::Stay => "",
         Action::Look => ", nothing was changed",
     };
     format!(
@@ -128,6 +128,14 @@ struct Entries<'a> {
 }
 
 impl Entries<'_> {
+    fn changed_fields(&self) -> Option<String> {
+        let fields = self
+            .new?
+            .declaration
+            .different_fields(&self.old?.declaration);
+        (!fields.is_empty()).then(|| format!("`{}` changed", fields.join("`, `")))
+    }
+
     fn row(&self, name: &str, outcome: &Outcome, links: bool) -> Row {
         let now = self.new.or(self.old).and_then(|entry| label(&entry.locked));
         let version = |tone: Tone| now.clone().map(|now| part(tone, now));
@@ -155,7 +163,8 @@ impl Entries<'_> {
                     row.details.push(warning("older than before"));
                 }
             }
-            Outcome::DeclarationChanged | Outcome::Unchanged => {}
+            Outcome::DeclarationChanged => row.note = self.changed_fields().map(plain),
+            Outcome::Unchanged => {}
             Outcome::Frozen => row.version = version(Tone::Frozen),
             Outcome::Removed => row.version = version(Tone::Old),
             Outcome::Failed(error) => {
@@ -388,7 +397,7 @@ mod tests {
 
     // One line per row, every detail on its own line.
     fn shown(outcome: Outcome, old: Option<Value>, new: Option<Value>, links: bool) -> Vec<String> {
-        shown_after(Action::Update { force: false }, outcome, old, new, links)
+        shown_after(Action::Update, outcome, old, new, links)
     }
 
     fn shown_after(
@@ -544,6 +553,12 @@ mod tests {
 
     #[test]
     fn every_other_outcome_has_its_own_words() {
+        let grouped = || {
+            let mut pin = pin(OLD, 0, json!({}));
+            pin["declaration"]["groups"] = json!(["terminal"]);
+            pin["declaration"]["flake"] = json!(false);
+            Some(pin)
+        };
         let pin = || Some(pin(OLD, 951_782_400, json!({})));
         let failed = || Outcome::Failed("no answer\nmore".to_owned());
         assert_eq!(
@@ -559,8 +574,8 @@ mod tests {
             ["Removed | 08188e7"]
         );
         assert_eq!(
-            shown(Outcome::DeclarationChanged, pin(), pin(), false),
-            ["Declared differently | 08188e7"]
+            shown(Outcome::DeclarationChanged, pin(), grouped(), false),
+            ["Declared differently | 08188e7 | `flake`, `groups` changed"]
         );
         assert_eq!(
             shown(failed(), pin(), pin(), false),

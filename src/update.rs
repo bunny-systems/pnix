@@ -6,7 +6,7 @@ use crate::check::{Problem, check, pin_and_files};
 use crate::collect::Collected;
 use crate::declaration::Declaration;
 use crate::layout::{paths_outside, surprises};
-use crate::lock::{Created, Lock, LockEntry, Note, declaration_in};
+use crate::lock::{Created, Held, Lock, LockEntry, Note, declaration_in};
 use crate::nix::hash_file;
 use crate::parallel::in_parallel;
 use crate::patch::LockedPatch;
@@ -15,7 +15,9 @@ use crate::select::Selection;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Action {
-    Update { force: bool },
+    Update,
+    Force,
+    Stay,
     Look,
 }
 
@@ -27,7 +29,7 @@ pub(crate) struct Update {
     pub(crate) notes: BTreeMap<String, Vec<Note>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Outcome {
     New,
     Updated,
@@ -61,8 +63,7 @@ pub(crate) fn update(
     action: Action,
     progress: &Sender<Progress>,
 ) -> Result<Update, Vec<Problem>> {
-    let force = matches!(action, Action::Update { force: true });
-    let tasks = plan(collected, old, project, selection, force)?;
+    let tasks = plan(collected, old, project, selection, action)?;
     let names = tasks.iter().map(|task| task.pin.name.clone()).collect();
     tell(progress, Progress::Planned(names));
 
@@ -104,7 +105,7 @@ fn plan<'a>(
     old: &'a Lock,
     project: &Path,
     selection: &Selection,
-    force: bool,
+    action: Action,
 ) -> Result<Vec<Task<'a>>, Vec<Problem>> {
     let mut tasks = Vec::new();
     let mut problems = Vec::new();
@@ -117,14 +118,21 @@ fn plan<'a>(
             .collect();
         let declaration = &entries[0].declaration;
         let old = old.pins.get(&pin.name);
-        match next_step(&pin.name, declaration, old, project, force && is_selected) {
-            Ok(_) if !is_selected => {}
-            Ok(step) => tasks.push(Task {
-                pin,
-                declaration,
-                old,
-                step,
-            }),
+        let action = if is_selected { action } else { Action::Update };
+        match next_step(&pin.name, declaration, old, project, action) {
+            Ok(step) => {
+                let step = if is_selected {
+                    Some(step)
+                } else {
+                    old.and_then(|old| apply_options(declaration, old))
+                };
+                tasks.extend(step.map(|step| Task {
+                    pin,
+                    declaration,
+                    old,
+                    step,
+                }));
+            }
             Err(details) => problems.push(Problem {
                 headline: pin_and_files(&pin.name, &entries),
                 details,
@@ -156,14 +164,20 @@ impl Task<'_> {
             .map(Note::Warning)
             .collect();
         let (entry, outcome) = match (&self.step, self.old) {
-            (Step::Keep(entry), _) => (Some((**entry).clone()), Outcome::Frozen),
-            (Step::LookUp, old) => {
+            (Step::Keep(entry, outcome), old) => {
+                if old.is_some_and(|old| old.declaration != entry.declaration) {
+                    let surprises = surprises(&self.pin.name, old, entry, project);
+                    notes.extend(surprises.into_iter().map(Note::Warning));
+                }
+                (Some((**entry).clone()), outcome.clone())
+            }
+            (Step::LookUp(held), old) => {
                 tell(progress, Progress::LookingUp(name()));
                 let on_download = || tell(progress, Progress::Downloading(name()));
                 let (pin, declaration) = (&self.pin, self.declaration);
                 let created = match action {
-                    Action::Update { force } => {
-                        LockEntry::create(pin, declaration, old, project, force, on_download)
+                    Action::Update | Action::Force | Action::Stay => {
+                        LockEntry::create(pin, declaration, old, project, *held, on_download)
                     }
                     Action::Look => LockEntry::preview(pin, declaration, old, project),
                 };
@@ -180,7 +194,10 @@ impl Task<'_> {
                         let outcome = outcome(old, &entry);
                         (Some(entry), outcome)
                     }
-                    Err(error) => (old.cloned(), Outcome::Failed(error)),
+                    Err(error) => {
+                        let old = old.map(|old| with_options(declaration, old));
+                        (old, Outcome::Failed(error))
+                    }
                 }
             }
         };
@@ -217,10 +234,22 @@ fn changed_patch_files<'a>(
     })
 }
 
+fn with_options(declaration: &Declaration, old: &LockEntry) -> LockEntry {
+    LockEntry {
+        declaration: old.declaration.with_options_of(declaration),
+        locked: old.locked.clone(),
+    }
+}
+
+fn apply_options(declaration: &Declaration, old: &LockEntry) -> Option<Step> {
+    let entry = with_options(declaration, old);
+    (entry != *old).then(|| Step::Keep(Box::new(entry), Outcome::DeclarationChanged))
+}
+
 #[derive(Debug, PartialEq)]
 enum Step {
-    LookUp,
-    Keep(Box<LockEntry>),
+    LookUp(Held),
+    Keep(Box<LockEntry>, Outcome),
 }
 
 fn next_step(
@@ -228,28 +257,44 @@ fn next_step(
     declaration: &Declaration,
     old: Option<&LockEntry>,
     project: &Path,
-    force: bool,
+    action: Action,
 ) -> Result<Step, Vec<String>> {
     let frozen = declaration.frozen.unwrap_or_default();
-    let Some(old) = old.filter(|_| frozen && !force) else {
-        return Ok(Step::LookUp);
+    let look_up = match action {
+        Action::Force => return Ok(Step::LookUp(Held::Nothing)),
+        Action::Update | Action::Look if !frozen => return Ok(Step::LookUp(Held::Tag)),
+        Action::Update | Action::Look | Action::Stay => Step::LookUp(Held::Tag),
+    };
+    let Some(old) = old else {
+        return Ok(look_up);
     };
 
     let declaration = declaration_in(project, declaration);
     let mut changed = declaration.changed_download(&old.declaration);
+    let has_same_source = changed.iter().all(|field| *field == "patches");
     if !changed.contains(&"patches") {
         changed.extend(changed_patch_files(&old.locked.patches, project));
     }
     if changed.is_empty() {
-        Ok(Step::Keep(Box::new(LockEntry {
+        let entry = LockEntry {
             declaration,
             locked: old.locked.clone(),
-        })))
-    } else {
+        };
+        let outcome = if frozen {
+            Outcome::Frozen
+        } else {
+            outcome(Some(old), &entry)
+        };
+        Ok(Step::Keep(Box::new(entry), outcome))
+    } else if frozen {
         Err(vec![
             format!("is frozen, but `{}` changed", changed.join("`, `")),
             format!("undo the change, or run `pnix update {name} --force`"),
         ])
+    } else if has_same_source {
+        Ok(Step::LookUp(Held::Source))
+    } else {
+        Ok(look_up)
     }
 }
 
@@ -273,7 +318,7 @@ mod tests {
             old,
             project,
             &Selection::Everything,
-            Action::Update { force },
+            if force { Action::Force } else { Action::Update },
             &mpsc::channel().0,
         )
     }
@@ -408,8 +453,7 @@ mod tests {
         fs::write(project.join("pins.nix"), format!("{{ {changed} }}")).unwrap();
         let collected = collect(project).unwrap().collected;
         let only_foot = Selection::Only(["foot".to_owned()].into());
-        for force in [false, true] {
-            let action = Action::Update { force };
+        for action in [Action::Update, Action::Force, Action::Stay, Action::Look] {
             let sender = mpsc::channel().0;
             let problems = update(
                 &collected,
@@ -422,6 +466,122 @@ mod tests {
             .unwrap_err();
             assert_eq!(problems[0].details[0], "is frozen, but `branch` changed");
         }
+    }
+
+    fn run_as(repo: &TestRepo, pins: &str, old: &Lock, only: &str, action: Action) -> Update {
+        let project = Path::new(repo.url());
+        fs::write(project.join("pins.nix"), format!("{{ {pins} }}")).unwrap();
+        let collected = collect(project).unwrap().collected;
+        let selection = match only {
+            "" => Selection::Everything,
+            name => Selection::Only([name.to_owned()].into()),
+        };
+        let sender = mpsc::channel().0;
+        update(&collected, old, project, &selection, action, &sender).unwrap()
+    }
+
+    #[test]
+    fn options_apply_to_every_pin_without_moving_it() {
+        let repo = TestRepo::new("update-options");
+        let pins = |more: &str| {
+            format!(r#"{SELF} pins.other = {{ source = ./.; type = "git"; {more} }};"#)
+        };
+        let old_commit = repo.commit();
+        let first = run(&repo, &pins(""), &empty_lock(), false).unwrap();
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+
+        let changed = pins(r#"branch = "main"; flake = false; follows.a = "foot";"#);
+        let second = run_as(&repo, &changed, &first.lock, "foot", Action::Update);
+        assert_eq!(
+            outcomes(&second),
+            [
+                ("foot", &Outcome::Updated),
+                ("other", &Outcome::DeclarationChanged)
+            ]
+        );
+        let other = &second.lock.pins["other"];
+        assert_eq!(other.declaration.flake, Some(false));
+        assert_eq!(other.declaration.follows.as_ref().unwrap()["a"], "foot");
+        assert_eq!(other.declaration.branch, None);
+        assert_eq!(other.locked, first.lock.pins["other"].locked);
+        assert!(!second.notes["other"].is_empty());
+
+        let broken = pins(r#"branch = "nope"; flake = false;"#);
+        let failed = run_as(&repo, &broken, &first.lock, "", Action::Update);
+        assert!(matches!(failed.outcomes["other"], Outcome::Failed(_)));
+        assert_eq!(failed.lock.pins["other"].declaration.flake, Some(false));
+        assert_eq!(commit_of(&failed, "other"), old_commit);
+    }
+
+    #[test]
+    fn staying_only_looks_up_what_the_lock_does_not_have() {
+        let repo = TestRepo::new("update-stay");
+        let stay = |pins: &str, old: &Lock| run_as(&repo, pins, old, "", Action::Stay);
+        let old_commit = repo.commit();
+        let first = run(&repo, SELF, &empty_lock(), false).unwrap();
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+
+        let same = stay(SELF, &first.lock);
+        assert_eq!(outcomes(&same), [("foot", &Outcome::Unchanged)]);
+        assert_eq!(same.lock, first.lock);
+
+        let grouped = r#"pins.foot = { source = ./.; type = "git"; groups = [ "a" ]; };"#;
+        let declared = stay(grouped, &first.lock);
+        assert_eq!(
+            outcomes(&declared),
+            [("foot", &Outcome::DeclarationChanged)]
+        );
+        assert_eq!(commit_of(&declared, "foot"), old_commit);
+
+        let diff = "--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+new\n";
+        fs::write(Path::new(repo.url()).join("fix.patch"), diff).unwrap();
+        let patched = r#"pins.foot = { source = ./.; type = "git"; patches = [ ./fix.patch ]; };"#;
+        let patched = stay(patched, &first.lock);
+        assert_eq!(outcomes(&patched), [("foot", &Outcome::Updated)]);
+        assert_eq!(commit_of(&patched, "foot"), old_commit);
+        assert!(patched.lock.pins["foot"].locked.patched_hash.is_some());
+
+        let moved = r#"
+            pins.foot = { source = ./.; type = "git"; branch = "main"; };
+            pins.new = { source = ./.; type = "git"; };
+        "#;
+        let moved = stay(moved, &first.lock);
+        assert_eq!(
+            outcomes(&moved),
+            [("foot", &Outcome::Updated), ("new", &Outcome::New)]
+        );
+        assert_eq!(commit_of(&moved, "foot"), repo.commit());
+    }
+
+    #[test]
+    fn staying_does_not_patch_other_content_than_the_lock_has() {
+        let repo = TestRepo::new("update-stay-archive");
+        let project = Path::new(repo.url());
+        let publish = |content: &str| {
+            fs::write(project.join("foot"), content).unwrap();
+            repo.git(&["add", "foot"]);
+            repo.git(&["commit", "--quiet", "--message=foot"]);
+            repo.git(&["archive", "--prefix=a/", "--output=a.tar.gz", "HEAD"]);
+        };
+        let pins = |more: &str| {
+            format!(
+                r#"pins.foot = {{ source = "file://{}/a.tar.gz"; type = "archive"; {more} }};"#,
+                repo.url()
+            )
+        };
+        let diff = "--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+new\n";
+        fs::write(project.join("fix.patch"), diff).unwrap();
+        let patched = pins("patches = [ ./fix.patch ];");
+
+        publish("one\n");
+        let first = run(&repo, &pins(""), &empty_lock(), false).unwrap();
+        let fits = run_as(&repo, &patched, &first.lock, "", Action::Stay);
+        assert_eq!(outcomes(&fits), [("foot", &Outcome::Updated)]);
+
+        publish("two\n");
+        let changed = run_as(&repo, &patched, &first.lock, "", Action::Stay);
+        let expected = "its url has other content than the lock".to_owned();
+        assert_eq!(outcomes(&changed), [("foot", &Outcome::Failed(expected))]);
     }
 
     #[test]
@@ -447,7 +607,7 @@ mod tests {
                 &first.lock,
                 project,
                 &only_foot,
-                Action::Update { force: false },
+                Action::Update,
                 &sender,
             );
             drop(sender);
@@ -628,8 +788,9 @@ mod tests {
             },
         });
         let new = serde_json::from_str(new).unwrap();
-        next_step("foot", &new, old.as_ref(), Path::new("/project"), force)
-            .map(|step| step != Step::LookUp)
+        let action = if force { Action::Force } else { Action::Update };
+        next_step("foot", &new, old.as_ref(), Path::new("/project"), action)
+            .map(|step| matches!(step, Step::Keep(..)))
     }
 
     const MAIN: &str = r#"{ "source": "https://codeberg.org/dnkl/foot", "branch": "main" }"#;

@@ -43,6 +43,9 @@ enum Command {
         /// Updates the named pins even if they are frozen.
         #[pound(long)]
         force: bool,
+        /// Applies changed declarations without looking for newer versions.
+        #[pound(long)]
+        stay: bool,
         /// Shows a link to the changes of every updated pin.
         #[pound(long)]
         links: bool,
@@ -77,8 +80,16 @@ pub(crate) fn run() -> ExitCode {
                 pins,
                 exclude,
                 force,
+                stay,
                 links,
-            } => check_pins(&pins, &exclude, links, Action::Update { force }),
+            } => match (force, stay) {
+                (false, false) => check_pins(&pins, &exclude, links, Action::Update),
+                (true, false) => check_pins(&pins, &exclude, links, Action::Force),
+                (false, true) => check_pins(&pins, &exclude, links, Action::Stay),
+                (true, true) => Err(one_problem(
+                    "`--force` and `--stay` contradict each other, use only one".to_owned(),
+                )),
+            },
             Command::Look {
                 pins,
                 exclude,
@@ -122,7 +133,7 @@ fn check_pins(
     action: Action,
 ) -> Result<ExitCode, Vec<Problem>> {
     let start = Instant::now();
-    if action == (Action::Update { force: true }) && pins.is_empty() {
+    if action == Action::Force && pins.is_empty() {
         let text = "`--force` needs the name of a pin or a group";
         return Err(one_problem(text.to_owned()));
     }

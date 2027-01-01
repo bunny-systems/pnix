@@ -193,7 +193,7 @@ mod tests {
             &empty,
             project,
             &Selection::Everything,
-            Action::Update { force: false },
+            Action::Update,
             &mpsc::channel().0,
         )
         .unwrap()

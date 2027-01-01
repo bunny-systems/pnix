@@ -114,6 +114,14 @@ pub(crate) struct Created {
     pub(crate) notes: Vec<Note>,
 }
 
+// What stays as it is in the lock, even if there is something newer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Held {
+    Nothing,
+    Tag,
+    Source,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Note {
     Info(String),
@@ -126,10 +134,10 @@ impl LockEntry {
         declaration: &Declaration,
         old: Option<&LockEntry>,
         project: &Path,
-        may_move_tag: bool,
+        held: Held,
         on_download: impl Fn(),
     ) -> Result<Created, String> {
-        let (found, notes) = look_up(pin, declaration, old, project, may_move_tag)?;
+        let (found, notes) = look_up(pin, declaration, old, project, held)?;
         let Found {
             fetcher,
             commit,
@@ -139,7 +147,8 @@ impl LockEntry {
         let stored_fetcher = fetcher_in(project, &fetcher);
         let same_commit = old
             .map(|old| &old.locked)
-            .filter(|old| commit.is_some() && old.fetch.fetcher == stored_fetcher);
+            .filter(|_| commit.is_some() || held == Held::Source)
+            .filter(|old| old.fetch.fetcher == stored_fetcher);
         if same_commit.is_none() || !pin.patches.is_empty() {
             on_download();
         }
@@ -171,7 +180,7 @@ impl LockEntry {
             None => {
                 let source = match path {
                     Some(path) => path,
-                    None => downloaded_path(&fetcher)?,
+                    None => locked_source(&fetcher, fetch.hash.as_ref())?,
                 };
                 Some(build_patched(&source, &ready)?)
             }
@@ -208,8 +217,7 @@ impl LockEntry {
         old: Option<&LockEntry>,
         project: &Path,
     ) -> Result<Created, String> {
-        let may_move_tag = false;
-        let (found, notes) = look_up(pin, declaration, old, project, may_move_tag)?;
+        let (found, notes) = look_up(pin, declaration, old, project, Held::Tag)?;
         let Found {
             fetcher,
             commit,
@@ -276,8 +284,11 @@ fn look_up(
     declaration: &Declaration,
     old: Option<&LockEntry>,
     project: &Path,
-    may_move_tag: bool,
+    held: Held,
 ) -> Result<(Found, Vec<Note>), String> {
+    if let (Held::Source, Some(old)) = (held, old) {
+        return Ok((locked_before(pin, &old.locked), Vec::new()));
+    }
     let found = pin.source_type.look_up()?;
     if let Some(version) = found.newer_prerelease {
         let note = Note::Info(format!("newer prerelease: {version}"));
@@ -297,7 +308,7 @@ fn look_up(
                 && declared.source == old.declaration.source
         })
         .and_then(|old| old.locked.commit.as_ref())
-        .filter(|locked| !may_move_tag && found.commit.as_ref() != Some(locked));
+        .filter(|locked| held == Held::Tag && found.commit.as_ref() != Some(locked));
     match (locked_commit, &pin.source_type) {
         (Some(locked), SourceType::Git(git)) => {
             let note = Note::Warning(format!(
@@ -315,10 +326,29 @@ fn look_up(
     }
 }
 
-fn downloaded_path(fetcher: &Fetcher) -> Result<PathBuf, String> {
-    download(fetcher)?
-        .map(|downloaded| downloaded.path)
-        .ok_or_else(|| "there is no source to patch".to_owned())
+fn locked_before(pin: &Pin, locked: &Locked) -> Found {
+    let fetcher = match (&pin.source_type, &locked.commit) {
+        (SourceType::Git(git), Some(commit)) => git.fetcher(commit),
+        (
+            SourceType::Git(_) | SourceType::Archive(_) | SourceType::File(_) | SourceType::Path(_),
+            _,
+        ) => locked.fetch.fetcher.clone(),
+    };
+    Found {
+        fetcher,
+        commit: locked.commit.clone(),
+        version: locked.version.clone(),
+        newer_prerelease: None,
+    }
+}
+
+fn locked_source(fetcher: &Fetcher, hash: Option<&String>) -> Result<PathBuf, String> {
+    let downloaded = download(fetcher)?.ok_or_else(|| "there is no source to patch".to_owned())?;
+    if Some(&downloaded.hash) == hash {
+        Ok(downloaded.path)
+    } else {
+        Err("its url has other content than the lock".to_owned())
+    }
 }
 
 pub(crate) fn declaration_in(project: &Path, declaration: &Declaration) -> Declaration {
@@ -457,7 +487,7 @@ mod tests {
         let entry = |name: &str| {
             let pin = pins.iter().find(|pin| pin.name == name).unwrap();
             let declared = collected.iter().find(|entry| entry.name == name).unwrap();
-            LockEntry::create(pin, &declared.declaration, None, project, false, || ())
+            LockEntry::create(pin, &declared.declaration, None, project, Held::Tag, || ())
                 .unwrap()
                 .entry
         };

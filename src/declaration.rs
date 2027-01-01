@@ -99,6 +99,19 @@ impl Declaration {
         .collect()
     }
 
+    // Everything that does not change what is downloaded.
+    pub(crate) fn with_options_of(&self, new: &Declaration) -> Declaration {
+        Declaration {
+            groups: new.groups.clone(),
+            frozen: new.frozen,
+            flake: new.flake,
+            dir: new.dir.clone(),
+            follows: new.follows.clone(),
+            exclude_follows: new.exclude_follows.clone(),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn check_field_combinations(&self, problems: &mut Vec<String>) {
         if self.prerelease.is_some() && self.version.is_none() {
             problems.push("`prerelease` needs `version`".to_owned());
