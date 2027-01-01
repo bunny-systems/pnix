@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::env;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufWriter, IsTerminal, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use climax::screw::{Color, Renderer, Style, Surface, terminal_width_or_default};
+use climax::screw::{Color, Position, Renderer, Style, Surface, terminal_width_or_default};
 
 use crate::check::Problem;
 use crate::report::{Group, Part, Row, Tone, amount};
@@ -32,7 +32,8 @@ pub(crate) fn show_progress(progress: &Receiver<Progress>, start: Instant) {
         return;
     }
     let has_colours = has_colours(&stream);
-    let mut renderer = Renderer::new(stream).width(terminal_width_or_default());
+    // In one piece, or the cursor can be seen moving while a frame is drawn.
+    let mut renderer = Renderer::new(BufWriter::new(stream)).width(terminal_width_or_default());
     let mut running = Running::default();
     loop {
         match progress.recv_timeout(FRAME) {
@@ -42,7 +43,13 @@ pub(crate) fn show_progress(progress: &Receiver<Progress>, start: Instant) {
         }
         if !running.pins.is_empty() {
             let page = running.page(start.elapsed());
-            let _ = renderer.draw_surface(if has_colours { page } else { plain(&page) });
+            let mut page = if has_colours { page } else { plain(&page) };
+            let last_row = page.height().saturating_sub(1);
+            page.set_cursor(Position {
+                row: last_row,
+                col: 0,
+            });
+            let _ = renderer.draw_surface(page);
         }
     }
     let _ = renderer.clear();
