@@ -5,7 +5,7 @@
   installShellFiles,
   makeWrapper,
   curl,
-  git,
+  gitMinimal,
   patch,
 }:
 let
@@ -40,7 +40,7 @@ rustPlatform.buildRustPackage {
     wrapProgram $out/bin/pnix --prefix PATH : ${
       lib.makeBinPath [
         curl
-        git
+        gitMinimal
         patch
       ]
     }
