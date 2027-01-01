@@ -1,26 +1,48 @@
-# pnix-managed. delete this line to take ownership; pnix will leave it alone.
-# SPDX-License-Identifier: EUPL-1.2
-epoch:
+# Written by pnix, changes are overwritten by `pnix init`.
+seconds:
 let
-  days = epoch / 86400;
-  secs = epoch - days * 86400;
+  remainder = number: divisor: number - number / divisor * divisor;
+  twoDigits = number: if number < 10 then "0${toString number}" else toString number;
 
-  z = days + 719468;
-  era = z / 146097;
-  doe = z - era * 146097;
-  yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-  y0 = yoe + era * 400;
-  doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-  mp = (5 * doy + 2) / 153;
+  isLeapYear = year: remainder year 4 == 0 && (remainder year 100 != 0 || remainder year 400 == 0);
+  daysInYear = year: if isLeapYear year then 366 else 365;
+  daysInMonths = year: [
+    31
+    (if isLeapYear year then 29 else 28)
+    31
+    30
+    31
+    30
+    31
+    31
+    30
+    31
+    30
+    31
+  ];
 
-  d = doy - (153 * mp + 2) / 5 + 1;
-  m = mp + (if mp < 10 then 3 else -9);
-  y = y0 + (if m <= 2 then 1 else 0);
+  yearAndDay =
+    year: day:
+    if day < daysInYear year then
+      { inherit year day; }
+    else
+      yearAndDay (year + 1) (day - daysInYear year);
 
-  hh = secs / 3600;
-  mm = (secs - hh * 3600) / 60;
-  ss = secs - hh * 3600 - mm * 60;
+  monthAndDay =
+    month: day: months:
+    if day < builtins.head months then
+      { inherit month day; }
+    else
+      monthAndDay (month + 1) (day - builtins.head months) (builtins.tail months);
 
-  pad = n: if n < 10 then "0${toString n}" else toString n;
+  inYear = yearAndDay 1970 (seconds / 86400);
+  inMonth = monthAndDay 1 inYear.day (daysInMonths inYear.year);
 in
-"${toString y}${pad m}${pad d}${pad hh}${pad mm}${pad ss}"
+builtins.concatStringsSep "" [
+  (toString inYear.year)
+  (twoDigits inMonth.month)
+  (twoDigits (inMonth.day + 1))
+  (twoDigits (remainder (seconds / 3600) 24))
+  (twoDigits (remainder (seconds / 60) 60))
+  (twoDigits (remainder seconds 60))
+]

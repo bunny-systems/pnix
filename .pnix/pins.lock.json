@@ -1,21 +1,37 @@
 {
-  "schema": 4,
+  "format": 1,
   "pins": {
+    "fenix": {
+      "declaration": {
+        "follows": {
+          "nixpkgs": "nixpkgs"
+        },
+        "source": "https://github.com/nix-community/fenix"
+      },
+      "locked": {
+        "commit": "d5e5055f2e7109b55df0c4ef32187ecf7cd4830f",
+        "date": 1798473549,
+        "fetch": {
+          "hash": "sha256-Yyo2hrZHmHMK6QYpovN/RPk/NnmwRr+/rH1SkHpu1ME=",
+          "kind": "fetchTarball",
+          "url": "https://github.com/nix-community/fenix/archive/d5e5055f2e7109b55df0c4ef32187ecf7cd4830f.tar.gz"
+        }
+      }
+    },
     "nixpkgs": {
-      "type": "github",
-      "host": "github.com",
-      "owner": "NixOS",
-      "repo": "nixpkgs",
-      "url": "https://github.com/NixOS/nixpkgs",
-      "rev": "8ce4ef6cb6f871616146b9fe26d2a5ae594e94fe",
-      "ref": "nixos-unstable",
-      "hash": "sha256-xB8mKMOx1IA9vTDNLmJZ6n4wCMq/cuWBBOzGCRnqxrU=",
-      "lastModified": 1789006805,
-      "flake": false,
-      "fetch": {
-        "kind": "tarball",
-        "url": "https://github.com/NixOS/nixpkgs/archive/8ce4ef6cb6f871616146b9fe26d2a5ae594e94fe.tar.gz",
-        "hash": "sha256-xB8mKMOx1IA9vTDNLmJZ6n4wCMq/cuWBBOzGCRnqxrU="
+      "declaration": {
+        "branch": "nixos-unstable",
+        "flake": false,
+        "source": "https://github.com/NixOS/nixpkgs"
+      },
+      "locked": {
+        "commit": "0a961f2ba865a8881a7689536f72d7a37a9b0c9b",
+        "date": 1798585937,
+        "fetch": {
+          "hash": "sha256-cFFBlN1oB3vUYCTO5xXnLITRXejvLt/Nu7qx63hJFRs=",
+          "kind": "fetchTarball",
+          "url": "https://github.com/NixOS/nixpkgs/archive/0a961f2ba865a8881a7689536f72d7a37a9b0c9b.tar.gz"
+        }
       }
     }
   }

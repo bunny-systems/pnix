@@ -1,38 +1,49 @@
-# pnix-managed. delete this line to take ownership; pnix will leave it alone.
-# SPDX-License-Identifier: EUPL-1.2
+# Written by pnix, changes are overwritten by `pnix init`.
 {
-  patchPkgs,
-  fetchPatch,
-}:
-{
-  name,
-  src,
-  node,
+  allFollows,
+  fetch,
+  lock,
+  system,
 }:
 let
-  patches = node.patches or [ ];
+  # Without its own patches, or nixpkgs would need itself to be patched.
+  nixpkgs =
+    let
+      followed = allFollows.nixpkgs or "nixpkgs";
+    in
+    if !builtins.isString followed then
+      followed
+    else if lock.pins ? ${followed} then
+      fetch lock.pins.${followed}.locked.fetch
+    else
+      throw "pnix: patches are applied by nixpkgs, but there is no pin `${followed}`, set `allFollows.nixpkgs`";
 
-  applied = patchPkgs.applyPatches {
-    name = "${name}-patched";
-    inherit src;
-    patches = map fetchPatch patches;
-
-    patchFlags = [
-      "-p1"
-      "-F0"
-      "--no-backup-if-mismatch"
-    ];
+  pkgs = import nixpkgs {
+    inherit system;
+    config = { };
+    overlays = [ ];
   };
+
+  fetchPatch = patch: fetch (patch // { kind = if patch ? url then "fetchurl" else "file"; });
+
+  isNeeded = patch: !(patch.merged or false);
+
+  patched =
+    locked: source:
+    (pkgs.applyPatches {
+      name = "source";
+      src = source;
+      patches = map fetchPatch (builtins.filter isNeeded locked.patches);
+      patchFlags = [
+        "-p1"
+        "--no-backup-if-mismatch"
+      ];
+      outputHashMode = "recursive";
+      outputHashAlgo = "sha256";
+      outputHash = locked.patchedHash;
+    }).overrideAttrs
+      (_: {
+        allowSubstitutes = true;
+      });
 in
-if patches == [ ] then
-  {
-    outPath = src;
-    patched = false;
-  }
-else
-  {
-    outPath = applied;
-    patched = true;
-    importable = node.importable or false;
-    unpatched = src;
-  }
+locked: source: if locked ? patchedHash then (patched locked source).outPath else source

@@ -1,43 +1,44 @@
-# Flake entrypoint for pnix.
-# Not recommended to add as an actual flake input -- just kept for `nix run`, `nix develop`, and `nix fmt`.
 {
-  description = "pnix — Nix-native input pinning. A command, not a library.";
+  description = "Pins for Nix, declared in Nix";
 
   outputs =
-    { self }:
+    _:
     let
-      inherit (import ./.pnix { }) nixpkgs;
-
       systems = [
         "x86_64-linux"
         "aarch64-linux"
         "x86_64-darwin"
         "aarch64-darwin"
       ];
-
       forEachSystem =
-        f:
+        build:
         builtins.listToAttrs (
           map (system: {
             name = system;
-            value = f (
-              import nixpkgs {
-                inherit system;
-                config = { };
-                overlays = [ ];
-              }
-            );
+            value = build system (import ./.pnix { inherit system; });
           }) systems
         );
+      pkgsFor =
+        system: sources:
+        import sources.nixpkgs {
+          inherit system;
+          config = { };
+          overlays = [ ];
+        };
     in
     {
-      packages = forEachSystem (pkgs: rec {
-        pnix = pkgs.callPackage ./package.nix { };
-        default = pnix;
-      });
-      devShells = forEachSystem (pkgs: {
-        default = import ./shell.nix { inherit pkgs; };
-      });
-      formatter = forEachSystem (pkgs: pkgs.nixfmt-tree);
+      packages = forEachSystem (
+        system: sources: {
+          default = import ./default.nix { pkgs = pkgsFor system sources; };
+        }
+      );
+      devShells = forEachSystem (
+        system: sources: {
+          default = import ./shell.nix {
+            inherit sources system;
+            pkgs = pkgsFor system sources;
+          };
+        }
+      );
     };
 }

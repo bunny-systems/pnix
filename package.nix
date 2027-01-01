@@ -1,58 +1,63 @@
-# The pnix CLI.
-#
-# Callable with `pkgs.callPackage ./package.nix { }`, which is the point of
-# keeping it separate from default.nix: it composes into any nixpkgs, including
-# a consumer's own, without going through this repo's entry point.
 {
   lib,
-  python3Packages,
+  stdenv,
+  rustPlatform,
+  installShellFiles,
   makeWrapper,
-  git,
-  nix,
+  curl,
+  gitMinimal,
+  patch,
 }:
-python3Packages.buildPythonApplication {
+let
+  cargo = lib.importTOML ./Cargo.toml;
+in
+rustPlatform.buildRustPackage {
   pname = "pnix";
-  version = "0.1.0";
-  pyproject = true;
+  inherit (cargo.package) version;
 
   src = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.intersection (lib.fileset.unions [
-      ./pnix
-      ./pyproject.toml
-      ./README.md
-      ./LICENSE
-    ]) (lib.fileset.fileFilter (f: !(lib.hasSuffix ".pyc" f.name)) ./.);
+    fileset = lib.fileset.unions [
+      ./Cargo.lock
+      ./Cargo.toml
+      ./nix
+      ./src
+    ];
   };
 
-  build-system = [ python3Packages.setuptools ];
+  cargoLock = {
+    lockFile = ./Cargo.lock;
+    outputHashes."climax-0.0.1" = "sha256-jvzMW4eKZYBv5EbXUesdYaU1fQktPhLT8lAYCwajz1E=";
+  };
 
-  nativeBuildInputs = [ makeWrapper ];
-
-  # pnix shells out rather than linking: `git ls-remote` for refs,
-  # `nix-prefetch-url` and `nix-hash` for hashes, `nix-instantiate` for the
-  # collector. git is pinned here because the version matters (annotated-tag
-  # peeling); nix deliberately is not wrapped -- pnix must use the daemon and
-  # store the user is actually running against, not one from this closure.
-  postInstall = ''
-    wrapProgram $out/bin/pnix --prefix PATH : ${lib.makeBinPath [ git ]}
-  '';
-
-  # The test suite shells out to nix-instantiate and nix-prefetch-url, neither
-  # of which exists inside the build sandbox. Run it with `nix develop -c pytest`.
-  doCheck = false;
-
-  pythonImportsCheck = [
-    "pnix"
-    "pnix.cli"
-    "pnix.sources"
-    "pnix.forges"
+  nativeBuildInputs = [
+    installShellFiles
+    makeWrapper
   ];
 
-  passthru.nix = nix;
+  # Nix itself has to be the one that is installed, because it talks to the running daemon.
+  postInstall = ''
+    wrapProgram $out/bin/pnix --prefix PATH : ${
+      lib.makeBinPath [
+        curl
+        gitMinimal
+        patch
+      ]
+    }
+  ''
+  + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    for shell in bash fish zsh; do
+      COMPLETE=$shell $out/bin/pnix > pnix.$shell
+    done
+    installShellCompletion pnix.{bash,fish,zsh}
+  '';
+
+  # The tests need a Nix store, which the sandbox does not have.
+  doCheck = false;
 
   meta = {
-    description = "Nix-native input pinning with per-file declarations and PR-tracked patches";
+    inherit (cargo.package) description;
+    homepage = "https://github.com/bunny-systems/pnix";
     license = lib.licenses.eupl12;
     mainProgram = "pnix";
   };
