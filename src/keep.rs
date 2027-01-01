@@ -181,7 +181,7 @@ mod tests {
     use crate::collect::collect;
     use crate::temp_folder::TempFolder;
     use crate::test_repo::TestRepo;
-    use crate::update::update;
+    use crate::update::{Action, update};
 
     fn lock(repo: &TestRepo, pins: &str) -> Lock {
         let project = Path::new(repo.url());
@@ -193,7 +193,7 @@ mod tests {
             &empty,
             project,
             &Selection::Everything,
-            false,
+            Action::Update { force: false },
             &mpsc::channel().0,
         )
         .unwrap()

@@ -5,7 +5,7 @@ use crate::hosts::compare_url;
 use crate::lock::{Lock, LockEntry, Locked};
 use crate::patch::LockedPatch;
 use crate::pull_request::PullRequest;
-use crate::update::{Outcome, Update};
+use crate::update::{Action, Outcome, Update};
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
@@ -31,34 +31,40 @@ pub(crate) struct Part {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Group {
     Updated,
+    Outdated,
     New,
     DeclaredDifferently,
     Removed,
     Unchanged,
+    UpToDate,
     Frozen,
     Failed,
 }
 
 impl Group {
-    fn of(outcome: &Outcome) -> Group {
-        match outcome {
-            Outcome::New => Group::New,
-            Outcome::Updated => Group::Updated,
-            Outcome::DeclarationChanged => Group::DeclaredDifferently,
-            Outcome::Unchanged => Group::Unchanged,
-            Outcome::Frozen => Group::Frozen,
-            Outcome::Removed => Group::Removed,
-            Outcome::Failed(_) => Group::Failed,
+    fn of(outcome: &Outcome, action: Action) -> Group {
+        match (outcome, action) {
+            (Outcome::New, _) => Group::New,
+            (Outcome::Updated, Action::Update { .. }) => Group::Updated,
+            (Outcome::Updated, Action::Look) => Group::Outdated,
+            (Outcome::DeclarationChanged, _) => Group::DeclaredDifferently,
+            (Outcome::Unchanged, Action::Update { .. }) => Group::Unchanged,
+            (Outcome::Unchanged, Action::Look) => Group::UpToDate,
+            (Outcome::Frozen, _) => Group::Frozen,
+            (Outcome::Removed, _) => Group::Removed,
+            (Outcome::Failed(_), _) => Group::Failed,
         }
     }
 
     pub(crate) fn title(self) -> Part {
         match self {
             Group::Updated => part(Tone::New, "Updated"),
+            Group::Outdated => part(Tone::New, "Outdated"),
             Group::New => part(Tone::New, "New"),
             Group::DeclaredDifferently => plain("Declared differently"),
             Group::Removed => plain("Removed"),
             Group::Unchanged => part(Tone::Old, "Unchanged"),
+            Group::UpToDate => part(Tone::Old, "Up to date"),
             Group::Frozen => part(Tone::Frozen, "Frozen"),
             Group::Failed => part(Tone::Failed, "Failed"),
         }
@@ -75,7 +81,12 @@ pub(crate) struct Row {
     pub(crate) details: Vec<Vec<Part>>,
 }
 
-pub(crate) fn sections(update: &Update, old: &Lock, links: bool) -> BTreeMap<Group, Vec<Row>> {
+pub(crate) fn sections(
+    update: &Update,
+    old: &Lock,
+    action: Action,
+    links: bool,
+) -> BTreeMap<Group, Vec<Row>> {
     let mut sections: BTreeMap<Group, Vec<Row>> = BTreeMap::new();
     for (name, outcome) in &update.outcomes {
         let entries = Entries {
@@ -84,15 +95,23 @@ pub(crate) fn sections(update: &Update, old: &Lock, links: bool) -> BTreeMap<Gro
             not_fixed: &update.not_fixed,
         };
         sections
-            .entry(Group::of(outcome))
+            .entry(Group::of(outcome, action))
             .or_default()
             .push(entries.row(name, outcome, links));
     }
     sections
 }
 
-pub(crate) fn summary(pins: usize, took: Duration) -> String {
-    format!("{} in {:.1}s", amount(pins, "pin"), took.as_secs_f64())
+pub(crate) fn summary(pins: usize, took: Duration, action: Action) -> String {
+    let ending = match action {
+        Action::Update { .. } => "",
+        Action::Look => ", nothing was changed",
+    };
+    format!(
+        "{} in {:.1}s{ending}",
+        amount(pins, "pin"),
+        took.as_secs_f64()
+    )
 }
 
 pub(crate) fn amount(count: usize, word: &str) -> String {
@@ -154,20 +173,23 @@ impl Entries<'_> {
             return;
         };
         let age = self.time_between().map(age);
-        let (from, to) = (label(&old.locked), label(&new_entry.locked));
-        if from != to {
-            let or_unknown = |label: Option<String>| label.unwrap_or_else(|| "unknown".to_owned());
-            row.version = Some(part(Tone::Old, or_unknown(from)));
-            row.next_version = Some(new(or_unknown(to)));
+        let from = label(&old.locked);
+        if let Some(to) = label(&new_entry.locked).filter(|to| from.as_ref() != Some(to)) {
+            let from = from.unwrap_or_else(|| "unknown".to_owned());
+            row.version = Some(part(Tone::Old, from));
+            row.next_version = Some(new(to));
             row.age = age;
             return;
         }
-        let what = if old.locked.fetch == new_entry.locked.fetch {
-            "patches changed"
-        } else if old.locked.fetch.hash == new_entry.locked.fetch.hash {
-            "same content, downloaded in another way"
-        } else {
-            "content changed"
+        row.version = from.map(plain);
+
+        let (old, now) = (&old.locked, &new_entry.locked);
+        let what = match (&old.fetch.hash, &now.fetch.hash) {
+            _ if old.fetch == now.fetch => "patches changed",
+            (Some(old), Some(now)) if old == now => "same content, downloaded in another way",
+            (_, Some(_)) => "content changed",
+            (_, None) if now.commit.is_some() => "downloaded in another way",
+            (_, None) => "source changed",
         };
         let age = age.map_or(String::new(), |age| format!(", {age}"));
         row.note = Some(new(format!("{what}{age}")));
@@ -360,6 +382,16 @@ mod tests {
 
     // One line per row, every detail on its own line.
     fn shown(outcome: Outcome, old: Option<Value>, new: Option<Value>, links: bool) -> Vec<String> {
+        shown_after(Action::Update { force: false }, outcome, old, new, links)
+    }
+
+    fn shown_after(
+        action: Action,
+        outcome: Outcome,
+        old: Option<Value>,
+        new: Option<Value>,
+        links: bool,
+    ) -> Vec<String> {
         let as_lock = |pin: Option<Value>| lock(pin.map_or(json!({}), |pin| json!({ "foo": pin })));
         let update = Update {
             lock: as_lock(new),
@@ -372,7 +404,7 @@ mod tests {
                 .map(|part| part.text.as_str())
                 .collect::<String>()
         };
-        let (group, row) = sections(&update, &as_lock(old), links)
+        let (group, row) = sections(&update, &as_lock(old), action, links)
             .into_iter()
             .map(|(group, mut rows)| (group, rows.remove(0)))
             .next()
@@ -423,6 +455,19 @@ mod tests {
                 "Updated | 08188e7 | → 5c2a91f | +1 day",
                 "https://github.com/foo/bar/compare/08188e722768...5c2a91f33333"
             ]
+        );
+        let without_hash = |more: Value| {
+            let mut new = pin(OLD, 0, more);
+            new["locked"]["fetch"] = json!({ "kind": "fetchTarball", "url": "other" });
+            shown(Outcome::Updated, Some(old.clone()), Some(new), false)
+        };
+        assert_eq!(
+            without_hash(json!({})),
+            ["Updated | 08188e7 | downloaded in another way"]
+        );
+        assert_eq!(
+            without_hash(json!({ "commit": null, "date": null })),
+            ["Updated | 08188e7 | source changed"]
         );
         let same_hash = json!({ "commit": OLD, "fetch": {
             "kind": "fetchGit", "url": "", "rev": OLD, "submodules": false, "hash": OLD,
@@ -532,5 +577,16 @@ mod tests {
         for (date, expected) in days {
             assert_eq!(day(date), expected);
         }
+    }
+
+    #[test]
+    fn looking_has_its_own_titles() {
+        let title = |outcome: Outcome| {
+            let pin = || Some(pin(OLD, 0, json!({})));
+            shown_after(Action::Look, outcome, pin(), pin(), false).remove(0)
+        };
+        assert!(title(Outcome::Updated).starts_with("Outdated | 08188e7"));
+        assert_eq!(title(Outcome::Unchanged), "Up to date | 08188e7");
+        assert_eq!(title(Outcome::Frozen), "Frozen | 08188e7");
     }
 }

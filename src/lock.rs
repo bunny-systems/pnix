@@ -175,6 +175,70 @@ impl LockEntry {
     }
 }
 
+impl LockEntry {
+    // What `create` would lock, as far as it is known without downloading new sources.
+    pub(crate) fn preview(
+        pin: &Pin,
+        declaration: &Declaration,
+        old: Option<&LockEntry>,
+        project: &Path,
+    ) -> Result<Created, String> {
+        let Found {
+            fetcher,
+            commit,
+            version,
+        } = pin.source_type.look_up()?;
+        let old = old.map(|old| &old.locked);
+        let stored_fetcher = fetcher_in(project, &fetcher);
+        let (hash, date) = match old.filter(|old| old.fetch.fetcher == stored_fetcher) {
+            None => (None, None),
+            Some(old) if commit.is_some() => (old.fetch.hash.clone(), old.date),
+            // The same url can have other content.
+            Some(_) => match download(&fetcher)? {
+                Some(downloaded) => (Some(downloaded.hash), downloaded.date),
+                None => (None, None),
+            },
+        };
+        let fetch = Fetch {
+            fetcher: stored_fetcher,
+            hash,
+        };
+
+        let old_patches = old.map_or(&[][..], |old| &old.patches);
+        let mut patches = Vec::new();
+        let mut not_fixed = BTreeMap::new();
+        for patch in &pin.patches {
+            if let Some(same) = patch.cannot_change(old_patches) {
+                patches.push(same);
+                continue;
+            }
+            let ready = patch.lock(old_patches, project)?;
+            not_fixed.extend(
+                ready
+                    .not_fixed
+                    .map(|reason| (ready.locked.name().to_owned(), reason)),
+            );
+            patches.push(ready.locked);
+        }
+        let patched_hash = old
+            .filter(|old| old.fetch == fetch && old.patches == patches)
+            .and_then(|old| old.patched_hash.clone());
+
+        let entry = LockEntry {
+            declaration: declaration_in(project, declaration),
+            locked: Locked {
+                fetch,
+                commit,
+                version,
+                date,
+                patches,
+                patched_hash,
+            },
+        };
+        Ok(Created { entry, not_fixed })
+    }
+}
+
 fn downloaded_path(fetcher: &Fetcher) -> Result<PathBuf, String> {
     download(fetcher)?
         .map(|downloaded| downloaded.path)

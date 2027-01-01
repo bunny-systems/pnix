@@ -8,6 +8,7 @@ use crate::found::Fetcher;
 use crate::lock::path_in;
 use crate::nix::hash_file;
 use crate::pull_request::PullRequest;
+use crate::source_type::git::is_full_commit;
 use crate::source_type::{is_local_path, is_web_url, quoted_path};
 
 #[derive(Debug, PartialEq)]
@@ -69,6 +70,23 @@ impl Patch {
                 })
             }
         }
+    }
+
+    // A url between fixed commits always has the same content.
+    pub(crate) fn cannot_change(&self, old: &[LockedPatch]) -> Option<LockedPatch> {
+        let Patch::Url(declared) = self else {
+            return None;
+        };
+        let page = declared
+            .strip_suffix(".diff")
+            .or_else(|| declared.strip_suffix(".patch"))?;
+        let (_, commits) = page.rsplit_once('/')?;
+        let is_same =
+            |patch: &&LockedPatch| matches!(patch, LockedPatch::Url { url, .. } if url == declared);
+        old.iter()
+            .find(is_same)
+            .filter(|_| commits.split("...").all(is_full_commit))
+            .cloned()
     }
 
     pub(crate) fn check(text: &str, problems: &mut Vec<String>) -> Option<Patch> {
@@ -158,6 +176,29 @@ mod tests {
                 hash: DIFF_HASH.to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn only_a_url_with_full_commits_cannot_change() {
+        let commit = "fb9a580a5b6d3ab7cb2d8a5d9a3b1e1e3ce5f0aa";
+        let cannot_change = |url: &str, locked: &str| {
+            let old = LockedPatch::Url {
+                url: locked.to_owned(),
+                hash: DIFF_HASH.to_owned(),
+            };
+            Patch::Url(url.to_owned()).cannot_change(&[old]).is_some()
+        };
+        for (end, expected) in [
+            (format!("commit/{commit}.patch"), true),
+            (format!("compare/{commit}...{commit}.diff"), true),
+            (format!("compare/main...{commit}.diff"), false),
+            ("commit/fb9a580.patch".to_owned(), false),
+            ("pull/12.diff".to_owned(), false),
+        ] {
+            let url = format!("https://github.com/foo/bar/{end}");
+            assert_eq!(cannot_change(&url, &url), expected, "{url}");
+            assert!(!cannot_change(&url, "https://example.org/other.diff"));
+        }
     }
 
     #[test]

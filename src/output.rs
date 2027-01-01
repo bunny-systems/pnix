@@ -192,7 +192,9 @@ impl Columns {
 }
 
 fn sections_page(sections: &BTreeMap<Group, Vec<Row>>, line_width: usize) -> Surface {
-    let only_named = |group: Group, row: &Row| group == Group::Unchanged && row.details.is_empty();
+    let only_named = |group: Group, row: &Row| {
+        matches!(group, Group::Unchanged | Group::UpToDate) && row.details.is_empty()
+    };
     let shown: Vec<&Row> = sections
         .iter()
         .flat_map(|(group, rows)| rows.iter().filter(|row| !only_named(*group, row)))

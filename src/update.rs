@@ -12,6 +12,12 @@ use crate::patch::LockedPatch;
 use crate::pin::Pin;
 use crate::select::Selection;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Action {
+    Update { force: bool },
+    Look,
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Update {
     pub(crate) lock: Lock,
@@ -50,9 +56,10 @@ pub(crate) fn update(
     old: &Lock,
     project: &Path,
     selection: &Selection,
-    force: bool,
+    action: Action,
     progress: &Sender<Progress>,
 ) -> Result<Update, Vec<Problem>> {
+    let force = matches!(action, Action::Update { force: true });
     let tasks = plan(collected, old, project, selection, force)?;
     let names = tasks.iter().map(|task| task.pin.name.clone()).collect();
     tell(progress, Progress::Planned(names));
@@ -62,7 +69,7 @@ pub(crate) fn update(
         Selection::Only(_) => (old.pins.clone(), BTreeMap::new()),
     };
     let mut not_fixed = BTreeMap::new();
-    for done in in_parallel(&tasks, |task| task.run(project, progress)) {
+    for done in in_parallel(&tasks, |task| task.run(project, action, progress)) {
         pins.extend(done.entry.map(|entry| (done.name.clone(), entry)));
         outcomes.insert(done.name, done.outcome);
         not_fixed.extend(done.not_fixed);
@@ -133,7 +140,7 @@ struct Done {
 }
 
 impl Task<'_> {
-    fn run(&self, project: &Path, progress: &Sender<Progress>) -> Done {
+    fn run(&self, project: &Path, action: Action, progress: &Sender<Progress>) -> Done {
         let name = || self.pin.name.clone();
         let mut not_fixed = BTreeMap::new();
         let (entry, outcome) = match (&self.step, self.old) {
@@ -141,7 +148,14 @@ impl Task<'_> {
             (Step::LookUp, old) => {
                 tell(progress, Progress::LookingUp(name()));
                 let on_download = || tell(progress, Progress::Downloading(name()));
-                match LockEntry::create(&self.pin, self.declaration, old, project, on_download) {
+                let (pin, declaration) = (&self.pin, self.declaration);
+                let created = match action {
+                    Action::Update { .. } => {
+                        LockEntry::create(pin, declaration, old, project, on_download)
+                    }
+                    Action::Look => LockEntry::preview(pin, declaration, old, project),
+                };
+                match created {
                     Ok(Created {
                         entry,
                         not_fixed: reasons,
@@ -242,7 +256,7 @@ mod tests {
             old,
             project,
             &Selection::Everything,
-            force,
+            Action::Update { force },
             &mpsc::channel().0,
         )
     }
@@ -294,6 +308,57 @@ mod tests {
     }
 
     #[test]
+    fn looking_finds_the_same_as_an_update_without_downloading() {
+        let repo = TestRepo::new("update-look");
+        let project = Path::new(repo.url());
+        let pins = r#"
+            pins.foot = { source = ./.; type = "git"; };
+            pins.held = { source = ./.; type = "git"; frozen = true; };
+            pins.patched = { source = ./.; type = "git"; tag = "v1.0"; patches = [ ./fix.patch ]; };
+        "#;
+        let write = |line: &str| {
+            let diff = format!("--- /dev/null\n+++ b/foot\n@@ -0,0 +1 @@\n+{line}\n");
+            fs::write(project.join("fix.patch"), diff).unwrap();
+        };
+        let look = |old: &Lock| {
+            let (sender, progress) = mpsc::channel();
+            let collected = collect(project).unwrap().collected;
+            let everything = Selection::Everything;
+            let look = update(&collected, old, project, &everything, Action::Look, &sender);
+            drop(sender);
+            let is_download = |news: Progress| matches!(news, Progress::Downloading(_));
+            assert!(!progress.iter().any(is_download));
+            look.unwrap()
+        };
+
+        write("one");
+        let first = run(&repo, pins, &empty_lock(), false).unwrap();
+        let same = look(&first.lock);
+        assert_eq!(same.lock, first.lock);
+
+        write("two");
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+        let drifted = look(&first.lock);
+        assert_eq!(
+            outcomes(&drifted),
+            [
+                ("foot", &Outcome::Updated),
+                ("held", &Outcome::Frozen),
+                ("patched", &Outcome::Updated),
+            ]
+        );
+        assert_eq!(commit_of(&drifted, "foot"), repo.commit());
+        assert_eq!(drifted.lock.pins["foot"].locked.fetch.hash, None);
+
+        let new = look(&empty_lock());
+        assert!(
+            new.outcomes
+                .values()
+                .all(|outcome| *outcome == Outcome::New)
+        );
+    }
+
+    #[test]
     fn what_is_not_selected_stays_as_it_is() {
         let repo = TestRepo::new("update-selected");
         let three = ["foot", "other", "gone"]
@@ -311,7 +376,14 @@ mod tests {
         let only_foot = Selection::Only(["foot".to_owned()].into());
         let second = {
             let (sender, progress) = mpsc::channel();
-            let update = update(&collected, &first.lock, project, &only_foot, false, &sender);
+            let update = update(
+                &collected,
+                &first.lock,
+                project,
+                &only_foot,
+                Action::Update { force: false },
+                &sender,
+            );
             drop(sender);
             let foot = || "foot".to_owned();
             assert_eq!(

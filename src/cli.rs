@@ -15,7 +15,7 @@ use crate::nix_files::{self, State};
 use crate::output::{print_line, print_problems, print_sections, print_warning, show_progress};
 use crate::report::{sections, summary};
 use crate::select::select;
-use crate::update::{Outcome, update};
+use crate::update::{Action, Outcome, update};
 
 const FOLDER: &str = ".pnix";
 const LOCK: &str = "pins.lock.json";
@@ -45,6 +45,17 @@ enum Command {
         #[pound(long)]
         links: bool,
     },
+    /// Shows what `pnix update` would change, without changing anything.
+    Look {
+        /// Pins or groups, all of them if there is none.
+        pins: Vec<String>,
+        /// Leaves out a pin or a group, can be repeated.
+        #[pound(long, value_name = "PIN")]
+        exclude: Vec<String>,
+        /// Shows a link to the changes of every outdated pin.
+        #[pound(long)]
+        links: bool,
+    },
 }
 
 pub(crate) fn run() -> ExitCode {
@@ -57,7 +68,12 @@ pub(crate) fn run() -> ExitCode {
                 exclude,
                 force,
                 links,
-            } => update_pins(&pins, &exclude, force, links),
+            } => check_pins(&pins, &exclude, links, Action::Update { force }),
+            Command::Look {
+                pins,
+                exclude,
+                links,
+            } => check_pins(&pins, &exclude, links, Action::Look),
         };
         Ok(())
     });
@@ -88,14 +104,14 @@ fn init() -> Result<ExitCode, Vec<Problem>> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn update_pins(
+fn check_pins(
     pins: &[String],
     exclude: &[String],
-    force: bool,
     links: bool,
+    action: Action,
 ) -> Result<ExitCode, Vec<Problem>> {
     let start = Instant::now();
-    if force && pins.is_empty() {
+    if action == (Action::Update { force: true }) && pins.is_empty() {
         let text = "`--force` needs the name of a pin or a group";
         return Err(one_problem(text.to_owned()));
     }
@@ -123,9 +139,12 @@ fn update_pins(
             &old,
             &project,
             &selection,
-            force,
+            action,
             &sender,
         )?;
+        if action == Action::Look {
+            return Ok((update, Vec::new()));
+        }
         if update.lock != old {
             update.lock.write(&file).map_err(one_problem)?;
         }
@@ -137,8 +156,8 @@ fn update_pins(
     })?;
 
     print_sections(
-        &sections(&update, &old, links),
-        &summary(update.outcomes.len(), start.elapsed()),
+        &sections(&update, &old, action, links),
+        &summary(update.outcomes.len(), start.elapsed(), action),
     );
     for warning in warnings {
         print_warning(&format!("not kept from garbage collection: {warning}"));

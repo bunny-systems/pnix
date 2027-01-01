@@ -153,7 +153,7 @@ fn check_commit(commit: &str, problems: &mut Vec<String>) -> Option<Pick> {
     }
 }
 
-fn is_full_commit(commit: &str) -> bool {
+pub(crate) fn is_full_commit(commit: &str) -> bool {
     matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 

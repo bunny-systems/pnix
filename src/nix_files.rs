@@ -101,7 +101,7 @@ mod tests {
     use crate::select::Selection;
     use crate::test_repo::TestRepo;
     use crate::test_server::TestServer;
-    use crate::update::update;
+    use crate::update::{Action, update};
 
     const LOCK: &str = ".pnix/pins.lock.json";
 
@@ -115,7 +115,7 @@ mod tests {
             &empty,
             project,
             &Selection::Everything,
-            false,
+            Action::Update { force: false },
             &mpsc::channel().0,
         )
         .unwrap()
@@ -880,7 +880,7 @@ mod tests {
             &empty,
             project,
             &Selection::Everything,
-            false,
+            Action::Update { force: false },
             &mpsc::channel().0,
         )
         .unwrap();
