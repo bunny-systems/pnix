@@ -46,10 +46,13 @@ rustPlatform.buildRustPackage {
     }
   ''
   + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
-    for shell in bash fish zsh; do
+    for shell in bash fish nu zsh; do
       COMPLETE=$shell $out/bin/pnix > pnix.$shell
     done
-    installShellCompletion pnix.{bash,fish,zsh}
+    installShellCompletion pnix.{bash,fish,nu,zsh}
+
+    CARESS_MAN=man CARESS_MAN_DATE="$(date --utc --date=@$SOURCE_DATE_EPOCH +'%B %-d, %Y')" $out/bin/pnix
+    installManPage man/*
   '';
 
   # The tests need a Nix store, which the sandbox does not have.

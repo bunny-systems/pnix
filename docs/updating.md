@@ -26,7 +26,13 @@ If a declaration contains a mistake, pnix lists all mistakes and changes nothing
 
 `pnix update` also protects your sources from Nix's garbage collection.
 
-In bash, fish and zsh, the Tab key completes the names of pins and groups that are in the lock.
+If you stop an update with Ctrl-C while it looks up or downloads pins, the lock stays as it was.
+
+In bash, fish, zsh and Nushell, the Tab key completes the names of pins and groups that are in the lock.
+zsh and Nushell only do this if pnix is installed for your user or system. They don't see it if direnv loads
+pnix from a dev shell.
+
+Every command also has a manual page, for example `man pnix-update`.
 
 ## See what is new
 
