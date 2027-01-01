@@ -112,7 +112,8 @@ fn wrong_fields(declaration: &Value) -> Vec<String> {
             let in_nix_words = error
                 .to_string()
                 .replace("sequence", "list")
-                .replace("a map", "a set");
+                .replace("a map", "a set")
+                .replace("type: map", "type: set");
             Some(format!("`{name}`: {in_nix_words}"))
         })
         .collect()
@@ -258,6 +259,23 @@ mod tests {
         );
         assert_eq!(problems[1].headline, "b.nix");
         assert_eq!(problems[1].details[0], "undefined variable 'missing'");
+    }
+
+    #[test]
+    fn a_wrong_value_is_described_in_the_words_of_nix() {
+        let wrong = |declaration| wrong_fields(&declaration).concat();
+        assert_eq!(
+            wrong(json!({ "patches": [{ "pr": 12 }] })),
+            "`patches`: invalid type: set, expected a string"
+        );
+        assert_eq!(
+            wrong(json!({ "groups": "terminal" })),
+            "`groups`: invalid type: string \"terminal\", expected a list"
+        );
+        assert_eq!(
+            wrong(json!({ "follows": "nixpkgs" })),
+            "`follows`: invalid type: string \"nixpkgs\", expected a set"
+        );
     }
 
     #[test]
