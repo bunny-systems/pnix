@@ -1,80 +1,36 @@
-# pnix-managed. delete this line to take ownership; pnix will leave it alone.
-# SPDX-License-Identifier: EUPL-1.2
-rec {
+# Written by pnix, changes are overwritten by `pnix init`.
+{
+  name,
+  source,
+  folder,
+  inputs,
+  follows,
+}:
+let
+  file = folder + "/flake.nix";
+  flake =
+    if builtins.pathExists file then import file else throw "pnix: `${name}` has no `flake.nix`";
 
-  specKeys = [
-    "url"
-    "type"
-    "owner"
-    "repo"
-    "host"
-    "ref"
-    "rev"
-    "dir"
-    "flake"
-    "submodules"
-    "inputs"
-    "follows"
-  ];
+  declared = removeAttrs (builtins.functionArgs flake.outputs // flake.inputs or { }) [ "self" ];
+  missing =
+    input: _:
+    follows.${input}
+      or (throw "pnix: the input `${input}` of `${name}` is not in its `flake.lock`, set it with `follows`");
+  allInputs = builtins.mapAttrs missing declared // inputs;
 
-  classify =
-    v:
-    if !builtins.isAttrs v then
-      "direct"
-    else if v ? follows then
-      "follows"
-    else if v ? outPath || v ? _type then
-      "direct"
-    else if builtins.any (k: v ? ${k}) specKeys then
-      "spec"
-    else
-      "direct";
+  outputs = flake.outputs (allInputs // { self = result; });
 
-  isFlake =
-    sourceInfo:
-    let
-      path = sourceInfo.outPath or null;
-    in
-    (sourceInfo.flake or true) && path != null && builtins.pathExists (path + "/flake.nix");
-
-  declaredInputs =
-    path:
-    let
-      f = path + "/flake.nix";
-    in
-    if builtins.pathExists f then (import f).inputs or { } else { };
-
-  callFlake =
-    {
-      sourceInfo,
-      inputs ? { },
-      dir ? null,
-      indirect ? (
-        name:
-        throw "pnix: the flake at ${toString sourceInfo.outPath} needs input '${name}', which is not resolved"
-      ),
-    }:
-    let
-      root = if dir == null then sourceInfo.outPath else dir;
-      flake = import (root + "/flake.nix");
-
-      wanted = builtins.functionArgs flake.outputs;
-      unresolved = builtins.removeAttrs wanted (builtins.attrNames inputs ++ [ "self" ]);
-      fallbacks = builtins.mapAttrs (n: _: indirect n) unresolved;
-
-      finalInputs = fallbacks // inputs;
-
-      outputs = flake.outputs (finalInputs // { self = result; });
-
-      result =
-        outputs
-        // sourceInfo
-        // {
-          outPath = root;
-          inputs = finalInputs;
-          inherit outputs sourceInfo;
-          _type = "flake";
-        };
-    in
-    result;
-}
+  # Only the version of the flake itself wins over ours, like Nix does it.
+  result =
+    source
+    // outputs
+    // removeAttrs source [ "version" ]
+    // {
+      outPath = folder;
+      inputs = allInputs;
+      sourceInfo = source;
+      inherit outputs;
+      _type = "flake";
+    };
+in
+result

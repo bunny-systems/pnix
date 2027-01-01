@@ -1,70 +1,47 @@
-# pnix-managed. delete this line to take ownership; pnix will leave it alone.
-# SPDX-License-Identifier: EUPL-1.2
+# Written by pnix, changes are overwritten by `pnix init`.
 {
-  patchPkgs,
-  fetchPatch,
+  allFollows,
+  fetch,
+  lock,
   system,
 }:
-{
-  name,
-  src,
-  node,
-
-  overridden ? false,
-}:
 let
-  patches = node.patches or [ ];
-  hash = node.patchedHash or null;
+  # Without its own patches, or nixpkgs would need itself to be patched.
+  nixpkgs =
+    let
+      followed = allFollows.nixpkgs or "nixpkgs";
+    in
+    if !builtins.isString followed then
+      followed
+    else if lock.pins ? ${followed} then
+      fetch lock.pins.${followed}.locked.fetch
+    else
+      throw "pnix: patches are applied by nixpkgs, but there is no pin `${followed}`, set `allFollows.nixpkgs`";
 
-  args = {
-    name = "${name}-patched";
-    inherit src;
-    patches = map fetchPatch patches;
-
-    patchFlags = [
-      "-p1"
-      "-F0"
-      "--no-backup-if-mismatch"
-    ];
+  pkgs = import nixpkgs {
+    inherit system;
+    config = { };
+    overlays = [ ];
   };
 
-  fixed =
-    (patchPkgs.applyPatches (
-      args
-      // {
-        outputHash = hash;
-        outputHashAlgo = "sha256";
-        outputHashMode = "recursive";
-      }
-    )).overrideAttrs
+  fetchPatch = patch: fetch (patch // { kind = if patch ? url then "fetchurl" else "file"; });
+
+  patched =
+    locked: source:
+    (pkgs.applyPatches {
+      name = "source";
+      src = source;
+      patches = map fetchPatch locked.patches;
+      patchFlags = [
+        "-p1"
+        "--no-backup-if-mismatch"
+      ];
+      outputHashMode = "recursive";
+      outputHashAlgo = "sha256";
+      outputHash = locked.patchedHash;
+    }).overrideAttrs
       (_: {
         allowSubstitutes = true;
       });
-
-  legacy =
-    if system == null then
-      throw "pnix: '${name}' is patched and its lock has no patchedHash, so applying it needs a system to build for -- and this evaluation is pure, so it has none. Run `pnix update` to record a patchedHash, or pass `system`, e.g. `import ./.pnix { system = \"x86_64-linux\"; }`."
-    else
-      builtins.trace "pnix: '${name}' is patched but its lock has no patchedHash, so its store path depends on which nixpkgs applied the patch. Re-run `pnix update`." (
-        patchPkgs.applyPatches args
-      );
-
-  applied = if hash == null then legacy else fixed;
-
-  verbatim = {
-    outPath = src;
-    patched = false;
-  };
 in
-if patches == [ ] then
-  verbatim
-
-else if overridden then
-  builtins.trace "pnix: '${name}' is overridden, so its ${toString (builtins.length patches)} declared patch${if builtins.length patches == 1 then "" else "es"} ${if builtins.length patches == 1 then "is" else "are"} not applied" verbatim
-else
-  {
-    outPath = applied;
-    patched = true;
-    importable = node.importable or false;
-    unpatched = src;
-  }
+locked: source: if locked ? patches then (patched locked source).outPath else source

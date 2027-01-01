@@ -405,6 +405,7 @@ mod tests {
             &[
                 ("flake.nix", FLAKE),
                 ("nix/flake.nix", "{ outputs = _: { dir = true; }; }"),
+                ("empty/notes", ""),
             ],
         );
         repo.git(&["add", "."]);
@@ -414,7 +415,8 @@ mod tests {
             pins.foot = { source = ./.; type = "git"; };
             pins.plain = { source = ./.; type = "git"; flake = false; };
             pins.dir = { source = ./.; type = "git"; dir = "nix"; };
-            pins.wrong = { source = ./.pnix; flake = true; };
+            pins.plainDir = { source = ./.; type = "git"; dir = "nix"; flake = false; };
+            pins.wrong = { source = ./empty; flake = true; };
         "#;
         lock(&repo, pins);
 
@@ -428,6 +430,7 @@ mod tests {
                     samePath = foot.outPath == plain.outPath;
                     plain = plain ? outputs;
                     dir = dir.dir;
+                    plainDir = plainDir.outPath == dir.outPath;
                     dirPath = dir.outPath == "${plain}/nix" && dir.sourceInfo.outPath == plain.outPath;
                 }"#
             ),
@@ -439,6 +442,7 @@ mod tests {
                 "samePath": true,
                 "plain": false,
                 "dir": true,
+                "plainDir": true,
                 "dirPath": true,
             }))
         );

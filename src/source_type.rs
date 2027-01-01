@@ -25,6 +25,15 @@ const KNOWN_TYPES: [TypeEntry; 4] = [
     entry::<Path>(),
 ];
 
+const FLAKE_URLS: [&str; 6] = [
+    "github:",
+    "gitlab:",
+    "sourcehut:",
+    "flake:",
+    "git+",
+    "tarball+",
+];
+
 trait KnownType {
     const NAME: &'static str;
     const FIELDS: &'static [&'static str];
@@ -95,7 +104,7 @@ impl SourceType {
             SourceType::Git(git) => git.look_up(),
             SourceType::Archive(archive) => archive.look_up(),
             SourceType::File(file) => file.look_up(),
-            SourceType::Path(path) => Ok(path.look_up()),
+            SourceType::Path(path) => path.look_up(),
         }
     }
 }
@@ -103,8 +112,14 @@ impl SourceType {
 fn check_fields(known: &TypeEntry, declaration: &Declaration, problems: &mut Vec<String>) {
     for field in declaration.declared_fields() {
         if !known.fields.contains(&field) {
+            let is_repo = known.name == Path::NAME && Git::FIELDS.contains(&field);
+            let hint = if is_repo {
+                ", set `type = \"git\"` if it is a git repo"
+            } else {
+                ""
+            };
             problems.push(format!(
-                "`{field}` does not work with type `{}`",
+                "`{field}` does not work with type `{}`{hint}",
                 known.name
             ));
         }
@@ -132,7 +147,15 @@ fn unknown_type(declaration: &Declaration) -> String {
     let names = KNOWN_TYPES
         .map(|known| format!("`{}`", known.name))
         .join(", ");
+    let is_flake_url = declaration
+        .source
+        .as_ref()
+        .is_some_and(|source| starts_with_any(source, &FLAKE_URLS));
     match &declaration.r#type {
+        None if is_flake_url => {
+            "`source` is a url for flakes, use the normal one that starts with `https://`"
+                .to_owned()
+        }
         Some(name) => format!("`{name}` is not a type, use one of {names}"),
         None => format!("cannot tell what `source` is, set `type` to one of {names}"),
     }
@@ -140,6 +163,11 @@ fn unknown_type(declaration: &Declaration) -> String {
 
 pub(crate) fn is_web_url(source: &str) -> bool {
     source.starts_with("https://") || source.starts_with("http://")
+}
+
+// Also a `file://` url, which Nix can download.
+fn is_url(source: &str) -> bool {
+    source.contains("://")
 }
 
 pub(crate) fn is_local_path(source: &str) -> bool {
@@ -293,6 +321,26 @@ mod tests {
     }
 
     #[test]
+    fn a_source_has_to_fit_its_type() {
+        for (source, r#type, expected) in [
+            ("https://example.org/a", Some("path"), "type `path` needs"),
+            ("/foo/a.tar.gz", Some("archive"), "type `archive` needs"),
+            ("/foo/a", Some("file"), "type `file` needs"),
+            ("github:NixOS/nixpkgs", None, "`source` is a url for flakes"),
+        ] {
+            let declaration = Declaration {
+                source: Some(source.to_owned()),
+                r#type: r#type.map(str::to_owned),
+                ..Declaration::default()
+            };
+            let mut problems = Vec::new();
+            assert_eq!(SourceType::check(&declaration, &mut problems), None);
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].starts_with(expected), "{problems:?}");
+        }
+    }
+
+    #[test]
     fn an_unknown_type_is_a_problem() {
         assert_eq!(
             source_type(r#"{ "source": "https://example.org/niri", "type": "gti" }"#),
@@ -332,11 +380,15 @@ mod tests {
     }
 
     #[test]
-    fn a_path_is_passed_on() {
-        let path = "/home/me/foot".into();
+    fn a_path_has_to_exist() {
+        let path = "/bin".into();
         assert_eq!(
-            look_up(r#"{ "source": "/home/me/foot" }"#),
+            look_up(r#"{ "source": "/bin" }"#),
             Ok(without_commit(Fetcher::Path { path }))
+        );
+        assert_eq!(
+            look_up(r#"{ "source": "/does/not/exist" }"#),
+            Err("`/does/not/exist` does not exist".to_owned())
         );
     }
 
@@ -349,6 +401,7 @@ mod tests {
             fetcher,
             commit: None,
             version: None,
+            newer_prerelease: None,
         }
     }
 }

@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+use crate::typo::closest;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Declaration {
     pub(crate) source: Option<String>,
@@ -49,6 +51,27 @@ impl Declaration {
         .filter(|(_, is_set)| *is_set)
         .map(|(name, _)| name)
         .collect()
+    }
+
+    fn fields(&self) -> Map<String, Value> {
+        match serde_json::to_value(self) {
+            Ok(Value::Object(fields)) => fields,
+            _ => Map::new(),
+        }
+    }
+
+    pub(crate) fn different_fields(&self, other: &Declaration) -> Vec<String> {
+        let (fields, others) = (self.fields(), other.fields());
+        let is_different = |field: &&String| fields.get(*field) != others.get(*field);
+        let mut different: Vec<String> = fields
+            .keys()
+            .chain(others.keys())
+            .filter(is_different)
+            .cloned()
+            .collect();
+        different.sort_unstable();
+        different.dedup();
+        different
     }
 
     pub(crate) fn changed_download(&self, old: &Declaration) -> Vec<&'static str> {
@@ -97,10 +120,12 @@ impl Declaration {
                 "url" => problems.push("unknown field `url`, use `source`".to_owned()),
                 "path" => problems.push("unknown field `path`, use `source`".to_owned()),
                 "channel" => problems.push("unknown field `channel`, use `source`".to_owned()),
-                "excludeFollow" => problems.push(
-                    "unknown field `excludeFollow`, did you mean `excludeFollows`?".to_owned(),
-                ),
-                _ => problems.push(format!("unknown field `{field}`")),
+                _ => {
+                    let fields = Declaration::default().fields();
+                    let meant = closest(field, fields.keys().map(String::as_str))
+                        .map_or(String::new(), |known| format!(", did you mean `{known}`?"));
+                    problems.push(format!("unknown field `{field}`{meant}"));
+                }
             }
         }
     }

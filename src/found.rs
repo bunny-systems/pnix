@@ -7,6 +7,7 @@ pub(crate) struct Found {
     pub(crate) fetcher: Fetcher,
     pub(crate) commit: Option<String>,
     pub(crate) version: Option<String>,
+    pub(crate) newer_prerelease: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

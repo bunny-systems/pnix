@@ -1,6 +1,6 @@
 use crate::declaration::Declaration;
 use crate::remote::list_tags;
-use crate::version::VersionPick;
+use crate::version::{Newest, VersionPick};
 
 const PLACEHOLDER: &str = "{version}";
 
@@ -49,7 +49,7 @@ impl Release {
         })
     }
 
-    fn find_newest(&self) -> Result<String, String> {
+    fn find_newest(&self) -> Result<Newest<()>, String> {
         let tags = list_tags(&self.repo)?;
         let versions = tags.keys().filter_map(|tag| {
             let version = tag
@@ -57,23 +57,31 @@ impl Release {
                 .strip_suffix(&self.after_version)?;
             Some((version, ()))
         });
-        let (version, ()) = self
-            .version_pick
-            .newest(versions)
-            .ok_or("no tag matches `version`")?;
-        Ok(version.to_owned())
+        self.version_pick.newest(versions)
     }
 }
 
-pub(crate) fn newest_url(
-    source: &str,
-    release: Option<&Release>,
-) -> Result<(String, Option<String>), String> {
+#[derive(Debug, PartialEq)]
+pub(crate) struct NewestUrl {
+    pub(crate) url: String,
+    pub(crate) version: Option<String>,
+    pub(crate) newer_prerelease: Option<String>,
+}
+
+pub(crate) fn newest_url(source: &str, release: Option<&Release>) -> Result<NewestUrl, String> {
     let Some(release) = release else {
-        return Ok((source.to_owned(), None));
+        return Ok(NewestUrl {
+            url: source.to_owned(),
+            version: None,
+            newer_prerelease: None,
+        });
     };
-    let version = release.find_newest()?;
-    Ok((source.replace(PLACEHOLDER, &version), Some(version)))
+    let newest = release.find_newest()?;
+    Ok(NewestUrl {
+        url: source.replace(PLACEHOLDER, &newest.version),
+        version: Some(newest.version),
+        newer_prerelease: newest.newer_prerelease,
+    })
 }
 
 fn repo_and_tag(source: &str) -> Option<(&str, &str, &str)> {
@@ -160,19 +168,20 @@ mod tests {
         let (release, _) = check(&source, r#""version": "^2""#);
         assert_eq!(
             newest_url(&source, release.as_ref()),
-            Ok((
-                format!(
+            Ok(NewestUrl {
+                url: format!(
                     "{}/releases/download/unzip-v2.1.0/unzip-2.1.0.zip",
                     repo.url()
                 ),
-                Some("2.1.0".to_owned())
-            ))
+                version: Some("2.1.0".to_owned()),
+                newer_prerelease: None,
+            })
         );
 
         let (release, _) = check(&source, r#""version": "^3""#);
         assert_eq!(
             newest_url(&source, release.as_ref()),
-            Err("no tag matches `version`".to_owned())
+            Err("no tag matches `^3`".to_owned())
         );
     }
 }

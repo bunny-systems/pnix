@@ -1,100 +1,104 @@
-# pnix-managed. delete this line to take ownership; pnix will leave it alone.
-# SPDX-License-Identifier: EUPL-1.2
-{
-  pins,
-  var ? "PNIX_OVERRIDE",
-}:
+# Written by pnix, changes are overwritten by `pnix init`.
+pins:
 let
-  raw = builtins.getEnv var;
-
-  nearMiss = builtins.filter (n: builtins.getEnv n != "") [
-    "PNIX_OVERRIDES"
-    "TACK_OVERRIDES"
+  startsWith = start: text: builtins.substring 0 (builtins.stringLength start) text == start;
+  matches = pattern: text: builtins.match pattern text != null;
+  list = builtins.concatStringsSep ", ";
+  known = [
+    "outPath"
+    "rev"
+    "shortRev"
+    "lastModified"
+    "lastModifiedDate"
+    "narHash"
   ];
 
-  entries = builtins.filter (s: builtins.isString s && s != "") (builtins.split "[[:space:],]+" raw);
+  fail = message: throw "pnix: `PNIX_OVERRIDES`: ${message}";
 
-  home = builtins.getEnv "HOME";
+  fromFolder =
+    path:
+    if builtins.pathExists path then { outPath = /. + path; } else fail "`${path}` does not exist";
 
-  expand =
-    s:
-    if builtins.substring 0 2 s == "~/" then
-      if home == "" then
-        throw "${var}: cannot expand '~' because HOME is not set"
-      else
-        home + builtins.substring 1 (builtins.stringLength s) s
-    else
-      s;
-
-  known = builtins.concatStringsSep " " (builtins.attrNames pins);
-
-  isUrl =
-    s: builtins.match "[a-z][a-z0-9+.-]*://.*" s != null || builtins.match "[^/]+@[^/]+:.*" s != null;
-
-  fetchRef =
-    url: frag:
-    builtins.fetchGit (
-      {
-        inherit url;
-      }
-      // (
-        if frag == null then
-          { }
-        else if builtins.match "[0-9a-f]{7,40}" frag != null then
-          {
-            rev = frag;
-            allRefs = true;
-          }
-        else
-          { ref = frag; }
-      )
-    );
-
-  fetchUrl =
-    entry: src:
+  # Everything after `#` is a branch or a full commit.
+  fromRepo =
+    text:
     let
-      m = builtins.match "([^#]+)#(.+)" src;
-      url = if m == null then src else builtins.head m;
-      frag = if m == null then null else builtins.elemAt m 1;
-      got = fetchRef url frag;
+      parts = builtins.match "([^#]*)#?(.*)" text;
+      reference = builtins.elemAt parts 1;
+      repo = builtins.fetchGit (
+        {
+          url = builtins.head parts;
+        }
+        // (
+          if reference == "" then
+            { }
+          else if matches "[0-9a-f]{40}" reference then
+            {
+              rev = reference;
+              allRefs = true;
+            }
+          else
+            { ref = reference; }
+        )
+      );
     in
-    got.outPath;
+    removeAttrs repo (builtins.filter (field: !builtins.elem field known) (builtins.attrNames repo));
 
-  parse =
+  toSource =
+    text:
+    if startsWith "/" text then
+      fromFolder text
+    else if startsWith "~/" text then
+      fromFolder (builtins.getEnv "HOME" + builtins.substring 1 (-1) text)
+    else if matches "[^/]+:.*" text then
+      fromRepo text
+    else
+      fail "`${text}` has to be a folder that starts with `/` or `~/`, or the url of a repo";
+
+  readEntry =
     entry:
     let
-      m = builtins.match "([^=]+)=(.+)" entry;
-      fail = msg: throw "${var}: ${entry}: ${msg}";
+      parts = builtins.match "([^=]+)=(.+)" entry;
+      name = builtins.head parts;
+      written = builtins.elemAt parts 1;
     in
-    if m == null then
-      fail "not of the form pin=/absolute/path"
+    if parts == null then
+      fail "`${entry}` has to look like `pin=folder`"
+    else if !pins ? ${name} then
+      fail "`${name}` is not a pin, the pins are: ${list (builtins.attrNames pins)}"
     else
-      let
-        name = builtins.head m;
-        src = expand (builtins.elemAt m 1);
-      in
-      if !(pins ? ${name}) then
-        fail "'${name}' is not a pin. known pins: ${known}"
-      else if isUrl src then
-        {
-          inherit name;
-          value = fetchUrl entry src;
-        }
-      else if builtins.substring 0 1 src != "/" then
-        fail "'${src}' is neither an absolute path nor a repository URL. Use /abs/path, or https://host/owner/repo#<ref-or-rev>."
-      else if !builtins.pathExists src then
-        fail "no such directory: ${src}"
-      else
-        {
-          inherit name;
-          value = /. + src;
-        };
+      {
+        inherit name written;
+        value = toSource written;
+      };
 
-  parsed = builtins.listToAttrs (map parse entries);
+  entries = map readEntry (
+    builtins.filter (entry: builtins.isString entry && entry != "") (
+      builtins.split "[[:space:]]*,[[:space:]]*" (builtins.getEnv "PNIX_OVERRIDES")
+    )
+  );
+
+  # Fails before the message if the folder or the repo does not exist.
+  announce =
+    {
+      name,
+      value,
+      written,
+    }:
+    let
+      count = builtins.length (pins.${name}.locked.patches or [ ]);
+      patches =
+        if count == 0 then
+          ""
+        else if count == 1 then
+          ", its patch is not applied"
+        else
+          ", its ${toString count} patches are not applied";
+    in
+    builtins.seq value builtins.trace
+      "pnix: `${name}` is overridden for this run: ${written}${patches}";
 in
-if raw == "" && nearMiss != [ ] then
-  throw "pnix: ${builtins.head nearMiss} is set, but pnix reads ${var} (no trailing S). Rename it, or unset it if you did not mean to override anything."
-else if parsed == { } then
-  parsed
+if builtins.getEnv "PNIX_OVERRIDE" != "" then
+  throw "pnix: `PNIX_OVERRIDE` is set, but pnix reads `PNIX_OVERRIDES`"
 else
-  builtins.trace "pnix: overriding inputs from ${var}: ${builtins.concatStringsSep ", " (builtins.attrNames parsed)}" parsed
+  builtins.foldl' (overrides: entry: announce entry overrides) (builtins.listToAttrs entries) entries

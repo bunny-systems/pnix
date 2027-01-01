@@ -38,12 +38,15 @@ pub(crate) fn check(collected: &[Collected]) -> Result<Vec<Pin>, Vec<Problem>> {
 fn check_name(name: &str, entries: &[&Collected], by_name: &ByName) -> Result<Pin, Problem> {
     let declaration = &entries[0].declaration;
 
-    if entries
+    let different: BTreeSet<String> = entries
         .iter()
-        .any(|entry| entry.declaration != *declaration)
-    {
+        .flat_map(|entry| entry.declaration.different_fields(declaration))
+        .collect();
+    if !different.is_empty() {
+        let different: Vec<String> = different.into_iter().collect();
         let mut details: Vec<String> = entries.iter().map(|entry| entry.location()).collect();
-        details.push("give one of them a different name".to_owned());
+        details.push(format!("they differ in `{}`", different.join("`, `")));
+        details.push("make them the same, or give one of them a different name".to_owned());
         return Err(Problem {
             headline: format!("pin `{name}` is declared differently"),
             details,
@@ -185,7 +188,8 @@ mod tests {
                 details: vec![
                     "aspects/niri.nix".to_owned(),
                     "aspects/waybar.nix".to_owned(),
-                    "give one of them a different name".to_owned(),
+                    "they differ in `branch`".to_owned(),
+                    "make them the same, or give one of them a different name".to_owned(),
                 ],
             }])
         );

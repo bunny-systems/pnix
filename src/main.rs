@@ -8,7 +8,9 @@ mod download;
 mod found;
 mod hosts;
 mod keep;
+mod layout;
 mod lock;
+mod mirror;
 mod nix;
 mod nix_files;
 mod output;
@@ -28,6 +30,7 @@ mod temp_folder;
 mod test_repo;
 #[cfg(test)]
 mod test_server;
+mod typo;
 mod update;
 mod version;
 

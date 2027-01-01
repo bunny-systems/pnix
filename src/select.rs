@@ -2,8 +2,7 @@ use std::collections::BTreeSet;
 use std::iter;
 
 use crate::collect::Collected;
-
-const MOST_TYPOS: usize = 2;
+use crate::typo::closest;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Selection {
@@ -62,32 +61,13 @@ fn groups(entry: &Collected) -> impl Iterator<Item = &String> {
 }
 
 fn unknown_name(collected: &[Collected], name: &str) -> String {
-    let closest = collected
+    let known = collected
         .iter()
-        .flat_map(|entry| iter::once(&entry.name).chain(groups(entry)))
-        .map(|known| (typos(name, known), known))
-        .min()
-        .filter(|(typos, _)| *typos <= MOST_TYPOS);
-    match closest {
-        Some((_, known)) => format!("no pin or group `{name}`, did you mean `{known}`?"),
+        .flat_map(|entry| iter::once(&entry.name).chain(groups(entry)));
+    match closest(name, known.map(String::as_str)) {
+        Some(known) => format!("no pin or group `{name}`, did you mean `{known}`?"),
         None => format!("no pin or group `{name}`"),
     }
-}
-
-// How many characters have to be added, removed or replaced.
-fn typos(from: &str, to: &str) -> usize {
-    let to: Vec<char> = to.chars().collect();
-    let mut row: Vec<usize> = (0..=to.len()).collect();
-    for (removed, from) in (1..).zip(from.chars()) {
-        let mut diagonal = row[0];
-        row[0] = removed;
-        for (column, to) in (1..).zip(&to) {
-            let replaced = diagonal + usize::from(from != *to);
-            diagonal = row[column];
-            row[column] = replaced.min(row[column] + 1).min(row[column - 1] + 1);
-        }
-    }
-    row[to.len()]
 }
 
 #[cfg(test)]

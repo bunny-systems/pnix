@@ -10,14 +10,18 @@ pub(crate) struct Path {
 }
 
 impl Path {
-    pub(crate) fn look_up(&self) -> Found {
-        Found {
+    pub(crate) fn look_up(&self) -> Result<Found, String> {
+        if !self.source.exists() {
+            return Err(format!("`{}` does not exist", self.source.display()));
+        }
+        Ok(Found {
             fetcher: Fetcher::Path {
                 path: self.source.clone(),
             },
             commit: None,
             version: None,
-        }
+            newer_prerelease: None,
+        })
     }
 }
 
@@ -32,8 +36,12 @@ impl KnownType for Path {
     fn check(
         source: &str,
         _declaration: &Declaration,
-        _problems: &mut Vec<String>,
+        problems: &mut Vec<String>,
     ) -> Option<SourceType> {
+        if !is_local_path(source) {
+            problems.push("type `path` needs a path like `./foo`".to_owned());
+            return None;
+        }
         Some(SourceType::Path(Path {
             source: PathBuf::from(source),
         }))

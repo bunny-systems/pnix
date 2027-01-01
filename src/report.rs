@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::hosts::compare_url;
-use crate::lock::{Lock, LockEntry, Locked};
+use crate::lock::{Lock, LockEntry, Locked, Note};
 use crate::patch::LockedPatch;
 use crate::pull_request::PullRequest;
 use crate::update::{Action, Outcome, Update};
@@ -93,6 +93,7 @@ pub(crate) fn sections(
             old: old.pins.get(name),
             new: update.lock.pins.get(name),
             not_fixed: &update.not_fixed,
+            notes: update.notes.get(name).map_or(&[], Vec::as_slice),
         };
         sections
             .entry(Group::of(outcome, action))
@@ -123,6 +124,7 @@ struct Entries<'a> {
     old: Option<&'a LockEntry>,
     new: Option<&'a LockEntry>,
     not_fixed: &'a BTreeMap<String, String>,
+    notes: &'a [Note],
 }
 
 impl Entries<'_> {
@@ -165,6 +167,10 @@ impl Entries<'_> {
         if !matches!(outcome, Outcome::Failed(_)) {
             row.details.extend(self.moving_patches());
         }
+        row.details.extend(self.notes.iter().map(|note| match note {
+            Note::Info(text) => vec![plain(text)],
+            Note::Warning(text) => warning(text),
+        }));
         row
     }
 
@@ -397,6 +403,7 @@ mod tests {
             lock: as_lock(new),
             outcomes: BTreeMap::from([("foo".to_owned(), outcome)]),
             not_fixed: BTreeMap::from([(NOT_FIXED.to_owned(), "no answer".to_owned())]),
+            notes: BTreeMap::new(),
         };
         let text = |parts: &[Part]| {
             parts

@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf, absolute};
-use std::thread;
 
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::check::Problem;
 use crate::declaration::Declaration;
 use crate::discover::discover;
 use crate::nix;
+use crate::parallel::in_parallel;
 
 const COLLECT_NIX: &str = include_str!("collect.nix");
 
@@ -35,7 +36,7 @@ pub(crate) struct Collection {
 #[derive(Deserialize)]
 struct Entry {
     line: Option<u32>,
-    declaration: serde_json::Value,
+    declaration: Value,
 }
 
 pub(crate) fn collect(root: &Path) -> Result<Collection, Vec<Problem>> {
@@ -45,7 +46,7 @@ pub(crate) fn collect(root: &Path) -> Result<Collection, Vec<Problem>> {
 
     let mut collection = Collection::default();
     let mut problems = Vec::new();
-    for (file, answer) in files.iter().zip(evaluate_all(&files)) {
+    for (file, answer) in files.iter().zip(in_parallel(&files, |file| evaluate(file))) {
         let file = file.strip_prefix(&root).unwrap_or(file);
         match answer {
             Ok(json) => read_answer(file, &json, &mut collection, &mut problems),
@@ -58,27 +59,6 @@ pub(crate) fn collect(root: &Path) -> Result<Collection, Vec<Problem>> {
     } else {
         Err(problems)
     }
-}
-
-fn evaluate_all(files: &[PathBuf]) -> Vec<Result<String, Vec<String>>> {
-    let at_once = thread::available_parallelism().map_or(4, usize::from);
-    let mut answers = Vec::new();
-    for files in files.chunks(at_once) {
-        thread::scope(|scope| {
-            let running: Vec<_> = files
-                .iter()
-                .map(|file| scope.spawn(|| evaluate(file)))
-                .collect();
-            for thread in running {
-                answers.push(
-                    thread
-                        .join()
-                        .unwrap_or_else(|_| Err(vec!["reading this file crashed".to_owned()])),
-                );
-            }
-        });
-    }
-    answers
 }
 
 fn evaluate(file: &Path) -> Result<String, Vec<String>> {
@@ -110,16 +90,32 @@ fn read_answer(file: &Path, json: &str, collection: &mut Collection, problems: &
             problems.push(problem(headline, details));
             continue;
         }
-        match serde_json::from_value(declaration) {
+        match serde_json::from_value(declaration.clone()) {
             Ok(declaration) => collection.collected.push(Collected {
                 name,
                 file: file.to_owned(),
                 line,
                 declaration,
             }),
-            Err(error) => problems.push(problem(headline, vec![error.to_string()])),
+            Err(_) => problems.push(problem(headline, wrong_fields(&declaration))),
         }
     }
+}
+
+// The error about a whole declaration does not say which field it is about.
+fn wrong_fields(declaration: &Value) -> Vec<String> {
+    let fields = declaration.as_object().into_iter().flatten();
+    fields
+        .filter_map(|(name, value)| {
+            let only_this = json!({ name: value });
+            let error = serde_json::from_value::<Declaration>(only_this).err()?;
+            let in_nix_words = error
+                .to_string()
+                .replace("sequence", "list")
+                .replace("a map", "a set");
+            Some(format!("`{name}`: {in_nix_words}"))
+        })
+        .collect()
 }
 
 fn location(file: &Path, line: Option<u32>) -> String {
@@ -287,7 +283,9 @@ mod tests {
                 },
                 Problem {
                     headline: "pin `foot` in foot.nix:7".to_owned(),
-                    details: vec!["invalid type: string \"yes\", expected a boolean".to_owned()],
+                    details: vec![
+                        "`frozen`: invalid type: string \"yes\", expected a boolean".to_owned()
+                    ],
                 },
             ]
         );

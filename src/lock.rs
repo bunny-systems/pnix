@@ -12,6 +12,7 @@ use crate::download::{Downloaded, download};
 use crate::found::{Fetcher, Found};
 use crate::patch::{LockedPatch, ReadyPatch};
 use crate::pin::Pin;
+use crate::source_type::SourceType;
 
 const FORMAT: u32 = 1;
 
@@ -56,9 +57,7 @@ impl Lock {
 
     pub(crate) fn read(file: &Path) -> Result<Lock, String> {
         match fs::read_to_string(file) {
-            Ok(text) => {
-                Lock::parse(&text).map_err(|error| format!("`{}`: {error}", file.display()))
-            }
+            Ok(text) => Lock::parse(&text).map_err(|error| format!("`{}` {error}", file.display())),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Lock::new(BTreeMap::new())),
             Err(error) => Err(format!("could not read `{}`: {error}", file.display())),
         }
@@ -77,15 +76,27 @@ impl Lock {
             format: Option<u32>,
         }
 
-        let OnlyFormat { format } =
-            serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if let Some(index) = text
+            .lines()
+            .position(|line| line.trim_start().starts_with("<<<<<<< "))
+        {
+            return Err(format!(
+                "has a merge conflict in line {}, keep one side and run `pnix update`",
+                index + 1
+            ));
+        }
+
+        let damaged = |error: serde_json::Error| {
+            format!("is damaged, restore it or delete it and run `pnix update`: {error}")
+        };
+        let OnlyFormat { format } = serde_json::from_str(text).map_err(damaged)?;
         if format != Some(FORMAT) {
             return Err(
                 "was written by another version of pnix, delete it and run `pnix update`"
                     .to_owned(),
             );
         }
-        serde_json::from_str(text).map_err(|error| error.to_string())
+        serde_json::from_str(text).map_err(damaged)
     }
 
     fn to_text(&self) -> Result<String, String> {
@@ -100,6 +111,13 @@ pub(crate) struct Created {
     pub(crate) entry: LockEntry,
     // Why a patch has no fixed url, by its url.
     pub(crate) not_fixed: BTreeMap<String, String>,
+    pub(crate) notes: Vec<Note>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Note {
+    Info(String),
+    Warning(String),
 }
 
 impl LockEntry {
@@ -108,13 +126,16 @@ impl LockEntry {
         declaration: &Declaration,
         old: Option<&LockEntry>,
         project: &Path,
+        may_move_tag: bool,
         on_download: impl Fn(),
     ) -> Result<Created, String> {
+        let (found, notes) = look_up(pin, declaration, old, project, may_move_tag)?;
         let Found {
             fetcher,
             commit,
             version,
-        } = pin.source_type.look_up()?;
+            ..
+        } = found;
         let stored_fetcher = fetcher_in(project, &fetcher);
         let same_commit = old
             .map(|old| &old.locked)
@@ -171,7 +192,11 @@ impl LockEntry {
             .into_iter()
             .filter_map(|patch| Some((patch.locked.name().to_owned(), patch.not_fixed?)))
             .collect();
-        Ok(Created { entry, not_fixed })
+        Ok(Created {
+            entry,
+            not_fixed,
+            notes,
+        })
     }
 }
 
@@ -183,11 +208,14 @@ impl LockEntry {
         old: Option<&LockEntry>,
         project: &Path,
     ) -> Result<Created, String> {
+        let may_move_tag = false;
+        let (found, notes) = look_up(pin, declaration, old, project, may_move_tag)?;
         let Found {
             fetcher,
             commit,
             version,
-        } = pin.source_type.look_up()?;
+            ..
+        } = found;
         let old = old.map(|old| &old.locked);
         let stored_fetcher = fetcher_in(project, &fetcher);
         let (hash, date) = match old.filter(|old| old.fetch.fetcher == stored_fetcher) {
@@ -235,7 +263,55 @@ impl LockEntry {
                 patched_hash,
             },
         };
-        Ok(Created { entry, not_fixed })
+        Ok(Created {
+            entry,
+            not_fixed,
+            notes,
+        })
+    }
+}
+
+fn look_up(
+    pin: &Pin,
+    declaration: &Declaration,
+    old: Option<&LockEntry>,
+    project: &Path,
+    may_move_tag: bool,
+) -> Result<(Found, Vec<Note>), String> {
+    let found = pin.source_type.look_up()?;
+    if let Some(version) = found.newer_prerelease {
+        let note = Note::Info(format!("newer prerelease: {version}"));
+        let found = Found {
+            newer_prerelease: None,
+            ..found
+        };
+        return Ok((found, vec![note]));
+    }
+
+    // A tag is one exact version, so whoever moves it changes what everybody else has locked.
+    let locked_commit = old
+        .filter(|old| {
+            let declared = declaration_in(project, declaration);
+            declared.tag.is_some()
+                && declared.tag == old.declaration.tag
+                && declared.source == old.declaration.source
+        })
+        .and_then(|old| old.locked.commit.as_ref())
+        .filter(|locked| !may_move_tag && found.commit.as_ref() != Some(locked));
+    match (locked_commit, &pin.source_type) {
+        (Some(locked), SourceType::Git(git)) => {
+            let note = Note::Warning(format!(
+                "the tag was moved to another commit, `pnix update {} --force` follows it",
+                pin.name
+            ));
+            let found = Found {
+                fetcher: git.fetcher(locked),
+                commit: Some(locked.clone()),
+                ..found
+            };
+            Ok((found, vec![note]))
+        }
+        _ => Ok((found, Vec::new())),
     }
 }
 
@@ -361,6 +437,7 @@ mod tests {
         let project = Path::new(repo.url());
         let diff = "--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-one\n+two\n";
         fs::write(project.join("fix.patch"), diff).unwrap();
+        fs::create_dir_all(project.join("modules/foot")).unwrap();
         fs::write(project.join("foot"), "one\n").unwrap();
         repo.git(&["add", "foot"]);
         repo.git(&["commit", "--quiet", "--message=foot"]);
@@ -370,7 +447,7 @@ mod tests {
             r#"{
                 pins.release = { source = ./.; type = "git"; version = "^1"; patches = [ ./fix.patch ]; };
                 pins.folder.source = ./modules/foot;
-                pins.outside.source = /home/me/foot;
+                pins.outside.source = /bin;
             }"#,
         )
         .unwrap();
@@ -380,7 +457,7 @@ mod tests {
         let entry = |name: &str| {
             let pin = pins.iter().find(|pin| pin.name == name).unwrap();
             let declared = collected.iter().find(|entry| entry.name == name).unwrap();
-            LockEntry::create(pin, &declared.declaration, None, project, || ())
+            LockEntry::create(pin, &declared.declaration, None, project, false, || ())
                 .unwrap()
                 .entry
         };
@@ -410,7 +487,7 @@ mod tests {
             [LockedPatch::File { path, .. }] if path == "./fix.patch"
         ));
 
-        for (name, path) in [("folder", "./modules/foot"), ("outside", "/home/me/foot")] {
+        for (name, path) in [("folder", "./modules/foot"), ("outside", "/bin")] {
             let LockEntry {
                 declaration,
                 locked,
@@ -483,7 +560,9 @@ mod tests {
     fn a_broken_lock_says_where() {
         let broken = RIVER.replace("\"pins\": {", "<<<<<<< main\n  \"pins\": {");
         let error = Lock::parse(&broken).unwrap_err();
-        assert!(error.contains("line 3"), "{error}");
+        assert!(error.contains("merge conflict in line 3"), "{error}");
+        let cut_off = Lock::parse(&RIVER[..RIVER.len() / 2]).unwrap_err();
+        assert!(cut_off.starts_with("is damaged"), "{cut_off}");
     }
 
     #[test]

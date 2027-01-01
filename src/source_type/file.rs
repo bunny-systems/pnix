@@ -1,8 +1,8 @@
-use super::{KnownType, SourceType};
+use super::{KnownType, SourceType, is_url};
 use crate::declaration::Declaration;
 use crate::found::{Fetcher, Found};
 use crate::redirect::lasting_url;
-use crate::release::{Release, newest_url};
+use crate::release::{NewestUrl, Release, newest_url};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct File {
@@ -12,13 +12,18 @@ pub(crate) struct File {
 
 impl File {
     pub(crate) fn look_up(&self) -> Result<Found, String> {
-        let (url, version) = newest_url(&self.source, self.release.as_ref())?;
+        let NewestUrl {
+            url,
+            version,
+            newer_prerelease,
+        } = newest_url(&self.source, self.release.as_ref())?;
         Ok(Found {
             fetcher: Fetcher::FetchUrl {
                 url: lasting_url(&url)?,
             },
             commit: None,
             version,
+            newer_prerelease,
         })
     }
 }
@@ -36,6 +41,10 @@ impl KnownType for File {
         declaration: &Declaration,
         problems: &mut Vec<String>,
     ) -> Option<SourceType> {
+        if !is_url(source) {
+            problems.push("type `file` needs a url like `https://…`".to_owned());
+            return None;
+        }
         Some(SourceType::File(File {
             source: source.to_owned(),
             release: Release::check(source, declaration, problems),

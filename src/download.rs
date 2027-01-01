@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 use crate::found::Fetcher;
 use crate::nix;
+use crate::program::Answer;
 
 const DOWNLOAD_NIX: &str = include_str!("download.nix");
 
@@ -24,7 +25,7 @@ pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> 
 
     let fetcher_text = serde_json::to_string(fetcher)
         .map_err(|error| format!("could not pass the source to Nix: {error}"))?;
-    let answer = nix::evaluate(
+    let Answer { text, warnings } = nix::evaluate_with_warnings(
         DOWNLOAD_NIX,
         &[("fetcher", fetcher_text.as_ref())],
         &[
@@ -33,13 +34,24 @@ pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> 
         ],
     )
     .map_err(|error| error.join("\n"))?;
+    if let Some(reason) = why_not_reachable(&warnings) {
+        return Err(reason);
+    }
 
-    let mut downloaded: Downloaded = serde_json::from_str(&answer)
+    let mut downloaded: Downloaded = serde_json::from_str(&text)
         .map_err(|error| format!("could not read the answer from Nix: {error}"))?;
     downloaded.date = downloaded
         .date
         .filter(|date| *date >= YEAR_2000 && !is_zip(fetcher));
     Ok(Some(downloaded))
+}
+
+// Nix then uses the file from the last time, without an error.
+fn why_not_reachable(warnings: &str) -> Option<String> {
+    let reason = warnings
+        .lines()
+        .find_map(|line| line.strip_suffix("; using cached version"))?;
+    Some(reason.trim_start_matches("warning: ").to_owned())
 }
 
 fn is_zip(fetcher: &Fetcher) -> bool {
@@ -51,6 +63,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::temp_folder::TempFolder;
     use crate::test_repo::TestRepo;
 
     fn repo_with_a_file(test: &str) -> TestRepo {
@@ -118,5 +131,20 @@ mod tests {
         let url = "file:///does/not/exist.tar.gz".to_owned();
         let error = download(&Fetcher::FetchTarball { url }).unwrap_err();
         assert!(error.contains("/does/not/exist.tar.gz"), "{error}");
+    }
+
+    #[test]
+    fn an_old_copy_is_not_used_if_the_file_is_gone() {
+        let folder = TempFolder::new().unwrap();
+        let file = folder.path().join("fix.diff");
+        fs::write(&file, format!("{}", file.display())).unwrap();
+        let fetcher = Fetcher::FetchUrl {
+            url: format!("file://{}", file.display()),
+        };
+        assert!(download(&fetcher).is_ok());
+
+        fs::remove_file(&file).unwrap();
+        let error = download(&fetcher).unwrap_err();
+        assert!(error.starts_with("unable to download"), "{error}");
     }
 }

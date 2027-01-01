@@ -1,7 +1,15 @@
 #[derive(Debug, PartialEq)]
 pub(crate) struct VersionPick {
+    text: String,
     range: Range,
     prerelease: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Newest<Commit> {
+    pub(crate) version: String,
+    pub(crate) commit: Commit,
+    pub(crate) newer_prerelease: Option<String>,
 }
 
 impl VersionPick {
@@ -11,7 +19,11 @@ impl VersionPick {
         problems: &mut Vec<String>,
     ) -> Option<VersionPick> {
         if let Some(range) = Range::parse(range_input) {
-            return Some(VersionPick { range, prerelease });
+            return Some(VersionPick {
+                text: range_input.to_owned(),
+                range,
+                prerelease,
+            });
         }
 
         if Version::parse(range_input).is_some() {
@@ -29,12 +41,26 @@ impl VersionPick {
     pub(crate) fn newest<'a, Commit>(
         &self,
         tags: impl Iterator<Item = (&'a str, Commit)>,
-    ) -> Option<(&'a str, Commit)> {
-        tags.filter_map(|(text, commit)| Some((TaggedVersion::parse(text)?, text, commit)))
-            .filter(|(tagged, ..)| self.prerelease || tagged.stage == Stage::Finished)
+    ) -> Result<Newest<Commit>, String> {
+        let mut matching: Vec<_> = tags
+            .filter_map(|(text, commit)| Some((TaggedVersion::parse(text)?, text, commit)))
             .filter(|(tagged, ..)| self.range.contains(&tagged.version))
-            .max_by(|(left, ..), (right, ..)| left.cmp(right))
-            .map(|(_, text, commit)| (text, commit))
+            .collect();
+        matching.sort_by(|(left, ..), (right, ..)| left.cmp(right));
+
+        let position = matching
+            .iter()
+            .rposition(|(tagged, ..)| self.prerelease || tagged.stage == Stage::Finished)
+            .ok_or_else(|| format!("no tag matches `{}`", self.text))?;
+        let newer_prerelease = matching[position + 1..]
+            .last()
+            .map(|(_, text, _)| (*text).to_owned());
+        let (_, text, commit) = matching.swap_remove(position);
+        Ok(Newest {
+            version: text.to_owned(),
+            commit,
+            newer_prerelease,
+        })
     }
 }
 
@@ -245,6 +271,7 @@ mod tests {
             check("^1.2"),
             (
                 Some(VersionPick {
+                    text: "^1.2".to_owned(),
                     range: Range::Between {
                         from: Version(vec![1, 2]),
                         below: Version(vec![2])
@@ -402,15 +429,42 @@ mod tests {
             ("^3", true, None),
         ] {
             let version_pick = VersionPick {
+                text: range.to_owned(),
                 range: Range::parse(range).unwrap(),
                 prerelease,
             };
             let picked = version_pick.newest(tags.into_iter().map(|tag| (tag, ())));
             assert_eq!(
-                picked.map(|(text, ())| text),
+                picked.ok().map(|newest| newest.version).as_deref(),
                 newest,
                 "{range} {prerelease}"
             );
+        }
+    }
+
+    #[test]
+    fn a_newer_prerelease_is_mentioned() {
+        for (range, prerelease, expected) in [
+            ("^1", false, Some("1.1.1-rc2")),
+            ("*", false, Some("2.0.0-beta")),
+            ("^1", true, None),
+            ("~1.0", false, None),
+        ] {
+            let pick = VersionPick {
+                text: range.to_owned(),
+                range: Range::parse(range).unwrap(),
+                prerelease,
+            };
+            let tags = [
+                "1.0.0-rc1",
+                "1.0.0",
+                "1.1.0",
+                "1.1.1-rc1",
+                "1.1.1-rc2",
+                "2.0.0-beta",
+            ];
+            let newest = pick.newest(tags.into_iter().map(|tag| (tag, ()))).unwrap();
+            assert_eq!(newest.newer_prerelease.as_deref(), expected, "{range}");
         }
     }
 }

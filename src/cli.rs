@@ -11,11 +11,13 @@ use crate::check::Problem;
 use crate::collect::collect;
 use crate::keep::keep_sources;
 use crate::lock::Lock;
+use crate::mirror::download_from;
 use crate::nix_files::{self, State};
 use crate::output::{print_line, print_problems, print_sections, print_warning, show_progress};
 use crate::report::{sections, summary};
-use crate::select::select;
-use crate::update::{Action, Outcome, update};
+use crate::select::{Selection, select};
+use crate::typo::closest;
+use crate::update::{Action, Outcome, Progress, tell, update};
 
 const FOLDER: &str = ".pnix";
 const LOCK: &str = "pins.lock.json";
@@ -56,6 +58,14 @@ enum Command {
         #[pound(long)]
         links: bool,
     },
+    /// Downloads a pin from another server, if its own one is not reachable.
+    Download {
+        /// The pin, as it is in the lock.
+        pin: String,
+        /// A repo or an archive with the same content.
+        #[pound(long, value_name = "URL")]
+        from: String,
+    },
 }
 
 pub(crate) fn run() -> ExitCode {
@@ -74,6 +84,7 @@ pub(crate) fn run() -> ExitCode {
                 exclude,
                 links,
             } => check_pins(&pins, &exclude, links, Action::Look),
+            Command::Download { pin, from } => download_pin(&pin, &from),
         };
         Ok(())
     });
@@ -115,8 +126,7 @@ fn check_pins(
         let text = "`--force` needs the name of a pin or a group";
         return Err(one_problem(text.to_owned()));
     }
-    let project = find_project(&current_folder()?)
-        .ok_or_else(|| one_problem("there is no `.pnix` here, run `pnix init` first".to_owned()))?;
+    let project = current_project()?;
     check_nix_files(&project.join(FOLDER))?;
 
     let collection = collect(&project)?;
@@ -148,10 +158,7 @@ fn check_pins(
         if update.lock != old {
             update.lock.write(&file).map_err(one_problem)?;
         }
-        let warnings = match state_folder() {
-            Some(state) => keep_sources(&update.lock, &project, &state, &selection),
-            None => vec!["`HOME` is not set".to_owned()],
-        };
+        let warnings = keep(&update.lock, &project, &selection);
         Ok::<_, Vec<Problem>>((update, warnings))
     })?;
 
@@ -159,15 +166,65 @@ fn check_pins(
         &sections(&update, &old, action, links),
         &summary(update.outcomes.len(), start.elapsed(), action),
     );
-    for warning in warnings {
-        print_warning(&format!("not kept from garbage collection: {warning}"));
-    }
+    print_keep_warnings(&warnings);
     let has_failed = |outcome: &Outcome| matches!(outcome, Outcome::Failed(_));
     Ok(if update.outcomes.values().any(has_failed) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     })
+}
+
+fn download_pin(name: &str, mirror: &str) -> Result<ExitCode, Vec<Problem>> {
+    let start = Instant::now();
+    let project = current_project()?;
+    let lock = Lock::read(&project.join(FOLDER).join(LOCK)).map_err(one_problem)?;
+    let entry = lock.pins.get(name).ok_or_else(|| {
+        let meant = closest(name, lock.pins.keys().map(String::as_str))
+            .map_or(String::new(), |known| format!(", did you mean `{known}`?"));
+        one_problem(format!("there is no pin `{name}` in the lock{meant}"))
+    })?;
+
+    let warnings = thread::scope(|scope| {
+        let (sender, progress) = mpsc::channel();
+        scope.spawn(move || show_progress(&progress, start));
+        tell(&sender, Progress::Planned(vec![name.to_owned()]));
+        tell(&sender, Progress::Downloading(name.to_owned()));
+        download_from(mirror, &entry.locked)?;
+        let only_this = Selection::Only([name.to_owned()].into());
+        Ok(keep(&lock, &project, &only_this))
+    })
+    .map_err(|error: String| {
+        let details = error.lines().map(str::to_owned).collect();
+        vec![Problem {
+            headline: format!("pin `{name}` was not downloaded"),
+            details,
+        }]
+    })?;
+
+    print_line(&format!(
+        "downloaded `{name}` from {mirror}, it is the same as in the lock"
+    ));
+    print_keep_warnings(&warnings);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn keep(lock: &Lock, project: &Path, selection: &Selection) -> Vec<String> {
+    match state_folder() {
+        Some(state) => keep_sources(lock, project, &state, selection),
+        None => vec!["`HOME` is not set".to_owned()],
+    }
+}
+
+fn print_keep_warnings(warnings: &[String]) {
+    for warning in warnings {
+        print_warning(&format!("not kept from garbage collection: {warning}"));
+    }
+}
+
+fn current_project() -> Result<PathBuf, Vec<Problem>> {
+    find_project(&current_folder()?)
+        .ok_or_else(|| one_problem("there is no `.pnix` here, run `pnix init` first".to_owned()))
 }
 
 fn check_nix_files(folder: &Path) -> Result<(), Vec<Problem>> {

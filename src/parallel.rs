@@ -8,12 +8,14 @@ pub(crate) const AT_ONCE: usize = 8;
 pub(crate) fn in_parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let work = || {
-        iter::from_fn(|| items.get(next.fetch_add(1, Ordering::Relaxed)))
-            .map(&run)
-            .collect::<Vec<R>>()
+        iter::from_fn(|| {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            items.get(index).map(|item| (index, run(item)))
+        })
+        .collect::<Vec<(usize, R)>>()
     };
 
-    thread::scope(|scope| {
+    let mut results: Vec<(usize, R)> = thread::scope(|scope| {
         let workers: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(work)).collect();
         workers
             .into_iter()
@@ -23,7 +25,9 @@ pub(crate) fn in_parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&T) -> R +
                     .unwrap_or_else(|crash| panic::resume_unwind(crash))
             })
             .collect()
-    })
+    });
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 #[cfg(test)]
@@ -33,14 +37,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_item_runs_and_several_run_at_once() {
+    fn every_item_runs_in_order_and_several_at_once() {
         let everyone_started = Barrier::new(AT_ONCE);
         let items: Vec<usize> = (0..AT_ONCE * 3).collect();
-        let mut results = in_parallel(&items, |item| {
+        let results = in_parallel(&items, |item| {
             everyone_started.wait();
             *item
         });
-        results.sort_unstable();
         assert_eq!(results, items);
     }
 }

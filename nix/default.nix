@@ -43,6 +43,7 @@ let
     else
       source
       // {
+        outPath = folder;
         sources = loadProject {
           inherit
             name

@@ -5,7 +5,8 @@ use std::sync::mpsc::Sender;
 use crate::check::{Problem, check, pin_and_files};
 use crate::collect::Collected;
 use crate::declaration::Declaration;
-use crate::lock::{Created, Lock, LockEntry, declaration_in};
+use crate::layout::{paths_outside, surprises};
+use crate::lock::{Created, Lock, LockEntry, Note, declaration_in};
 use crate::nix::hash_file;
 use crate::parallel::in_parallel;
 use crate::patch::LockedPatch;
@@ -23,6 +24,7 @@ pub(crate) struct Update {
     pub(crate) lock: Lock,
     pub(crate) outcomes: BTreeMap<String, Outcome>,
     pub(crate) not_fixed: BTreeMap<String, String>,
+    pub(crate) notes: BTreeMap<String, Vec<Note>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -69,20 +71,23 @@ pub(crate) fn update(
         Selection::Only(_) => (old.pins.clone(), BTreeMap::new()),
     };
     let mut not_fixed = BTreeMap::new();
+    let mut notes = BTreeMap::new();
     for done in in_parallel(&tasks, |task| task.run(project, action, progress)) {
         pins.extend(done.entry.map(|entry| (done.name.clone(), entry)));
-        outcomes.insert(done.name, done.outcome);
+        outcomes.insert(done.name.clone(), done.outcome);
+        notes.insert(done.name, done.notes);
         not_fixed.extend(done.not_fixed);
     }
     Ok(Update {
         lock: Lock::new(pins),
         outcomes,
         not_fixed,
+        notes,
     })
 }
 
 // Nobody has to listen.
-fn tell(progress: &Sender<Progress>, news: Progress) {
+pub(crate) fn tell(progress: &Sender<Progress>, news: Progress) {
     let _ = progress.send(news);
 }
 
@@ -104,14 +109,16 @@ fn plan<'a>(
     let mut tasks = Vec::new();
     let mut problems = Vec::new();
     let pins = check(collected)?;
-    for pin in pins.into_iter().filter(|pin| selection.contains(&pin.name)) {
+    for pin in pins {
+        let is_selected = selection.contains(&pin.name);
         let entries: Vec<&Collected> = collected
             .iter()
             .filter(|entry| entry.name == pin.name)
             .collect();
         let declaration = &entries[0].declaration;
         let old = old.pins.get(&pin.name);
-        match next_step(&pin.name, declaration, old, project, force) {
+        match next_step(&pin.name, declaration, old, project, force && is_selected) {
+            Ok(_) if !is_selected => {}
             Ok(step) => tasks.push(Task {
                 pin,
                 declaration,
@@ -137,12 +144,17 @@ struct Done {
     entry: Option<LockEntry>,
     outcome: Outcome,
     not_fixed: BTreeMap<String, String>,
+    notes: Vec<Note>,
 }
 
 impl Task<'_> {
     fn run(&self, project: &Path, action: Action, progress: &Sender<Progress>) -> Done {
         let name = || self.pin.name.clone();
         let mut not_fixed = BTreeMap::new();
+        let mut notes: Vec<Note> = paths_outside(self.declaration, project)
+            .into_iter()
+            .map(Note::Warning)
+            .collect();
         let (entry, outcome) = match (&self.step, self.old) {
             (Step::Keep(entry), _) => (Some((**entry).clone()), Outcome::Frozen),
             (Step::LookUp, old) => {
@@ -150,8 +162,8 @@ impl Task<'_> {
                 let on_download = || tell(progress, Progress::Downloading(name()));
                 let (pin, declaration) = (&self.pin, self.declaration);
                 let created = match action {
-                    Action::Update { .. } => {
-                        LockEntry::create(pin, declaration, old, project, on_download)
+                    Action::Update { force } => {
+                        LockEntry::create(pin, declaration, old, project, force, on_download)
                     }
                     Action::Look => LockEntry::preview(pin, declaration, old, project),
                 };
@@ -159,8 +171,12 @@ impl Task<'_> {
                     Ok(Created {
                         entry,
                         not_fixed: reasons,
+                        notes: lookup_notes,
                     }) => {
                         not_fixed = reasons;
+                        notes.extend(lookup_notes);
+                        let surprises = surprises(&self.pin.name, old, &entry, project);
+                        notes.extend(surprises.into_iter().map(Note::Warning));
                         let outcome = outcome(old, &entry);
                         (Some(entry), outcome)
                     }
@@ -174,6 +190,7 @@ impl Task<'_> {
             entry,
             outcome,
             not_fixed,
+            notes,
         }
     }
 }
@@ -356,6 +373,55 @@ mod tests {
                 .values()
                 .all(|outcome| *outcome == Outcome::New)
         );
+    }
+
+    #[test]
+    fn a_moved_tag_is_only_followed_with_force() {
+        let repo = TestRepo::new("update-moved-tag");
+        let pins = r#"pins.foot = { source = ./.; type = "git"; tag = "v1.0"; };"#;
+        let old_commit = repo.commit();
+        let first = run(&repo, pins, &empty_lock(), false).unwrap();
+
+        repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
+        repo.git(&["tag", "--force", "--annotate", "--message=moved", "v1.0"]);
+        let held = run(&repo, pins, &first.lock, false).unwrap();
+        assert_eq!(outcomes(&held), [("foot", &Outcome::Unchanged)]);
+        assert_eq!(commit_of(&held, "foot"), old_commit);
+        assert!(matches!(&held.notes["foot"][..], [Note::Warning(text)] if text.contains("moved")));
+
+        let forced = run(&repo, pins, &held.lock, true).unwrap();
+        assert_eq!(commit_of(&forced, "foot"), repo.commit());
+    }
+
+    #[test]
+    fn a_changed_frozen_pin_is_a_problem_even_if_it_is_not_selected() {
+        let repo = TestRepo::new("update-frozen-unselected");
+        let pins = |branch: &str| {
+            format!(
+                r#"{SELF} pins.held = {{ source = ./.; type = "git"; frozen = true; {branch} }};"#
+            )
+        };
+        let first = run(&repo, &pins(""), &empty_lock(), false).unwrap();
+
+        let project = Path::new(repo.url());
+        let changed = pins(r#"branch = "main";"#);
+        fs::write(project.join("pins.nix"), format!("{{ {changed} }}")).unwrap();
+        let collected = collect(project).unwrap().collected;
+        let only_foot = Selection::Only(["foot".to_owned()].into());
+        for force in [false, true] {
+            let action = Action::Update { force };
+            let sender = mpsc::channel().0;
+            let problems = update(
+                &collected,
+                &first.lock,
+                project,
+                &only_foot,
+                action,
+                &sender,
+            )
+            .unwrap_err();
+            assert_eq!(problems[0].details[0], "is frozen, but `branch` changed");
+        }
     }
 
     #[test]

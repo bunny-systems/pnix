@@ -177,7 +177,9 @@ mod tests {
             problems(
                 r#"{ "source": "/home/nimeses/foot", "patches": ["/home/nimeses/fix.patch"] }"#
             ),
-            vec!["`patches` does not work with type `path`"]
+            vec![
+                "`patches` does not work with type `path`, set `type = \"git\"` if it is a git repo"
+            ]
         );
         assert_eq!(
             problems(
@@ -206,7 +208,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             Pin::check("hyprland", &declaration),
-            Err(vec!["unknown field `submodule`".to_owned()])
+            Err(vec![
+                "unknown field `submodule`, did you mean `submodules`?".to_owned()
+            ])
         );
     }
 

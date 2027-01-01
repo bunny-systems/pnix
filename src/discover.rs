@@ -17,7 +17,7 @@ fn search(folder: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
         let name = name.to_string_lossy();
 
         if entry.file_type()?.is_dir() {
-            if !name.starts_with('.') && name != "result" {
+            if !name.starts_with('.') && !is_other_project(&path) {
                 search(&path, found)?;
             }
         } else if name.ends_with(".nix") && path.is_file() {
@@ -28,6 +28,10 @@ fn search(folder: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn is_other_project(folder: &Path) -> bool {
+    folder.join(".pnix").is_dir()
 }
 
 fn name_path(path: &Path, error: io::Error) -> io::Error {
@@ -99,7 +103,8 @@ mod tests {
             ("aspects/plain.nix", "{ }"),
             ("notes.md", "pins.foo = { };"),
             (".pnix/default.nix", "{ pins.hidden = { }; }"),
-            ("result/default.nix", "{ pins.built = { }; }"),
+            ("example/.pnix/default.nix", "{ }"),
+            ("example/pins.nix", "{ pins.other = { }; }"),
         ] {
             let path = root.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();

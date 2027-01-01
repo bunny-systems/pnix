@@ -59,15 +59,31 @@ impl KnownType for Git {
 
 impl Git {
     pub(crate) fn look_up(&self) -> Result<Found, String> {
-        let (commit, version) = self.find_commit()?;
+        let (commit, version, newer_prerelease) = match &self.pick {
+            Pick::Commit(commit) => (commit.clone(), None, None),
+            Pick::DefaultBranch => (default_commit(&self.source)?, None, None),
+            Pick::Branch(branch) => (self.find(&BRANCHES, branch)?, None, None),
+            Pick::Tag(tag) => {
+                let commit = self.find(&TAGS, tag)?;
+                (commit, Some(without_v(tag).to_owned()), None)
+            }
+            Pick::Version(version_pick) => {
+                let tags = list_tags(&self.source)?;
+                let versions = tags.iter().map(|(tag, commit)| (without_v(tag), commit));
+                let newest = version_pick.newest(versions)?;
+                let commit = newest.commit.clone();
+                (commit, Some(newest.version), newest.newer_prerelease)
+            }
+        };
         Ok(Found {
             fetcher: self.fetcher(&commit),
             commit: Some(commit),
             version,
+            newer_prerelease,
         })
     }
 
-    fn fetcher(&self, commit: &str) -> Fetcher {
+    pub(crate) fn fetcher(&self, commit: &str) -> Fetcher {
         match hosts::archive_url(&self.source, commit) {
             Some(url) if !self.submodules => Fetcher::FetchTarball { url },
             _ => Fetcher::FetchGit {
@@ -78,41 +94,46 @@ impl Git {
         }
     }
 
-    fn find_commit(&self) -> Result<(String, Option<String>), String> {
-        let (filter, name, version, missing) = match &self.pick {
-            Pick::Commit(commit) => return Ok((commit.clone(), None)),
-            Pick::Version(version_pick) => return self.find_newest(version_pick),
-            Pick::DefaultBranch => return Ok((default_commit(&self.source)?, None)),
-            Pick::Branch(branch) => (
-                "--heads",
-                format!("refs/heads/{branch}"),
-                None,
-                format!("there is no branch `{branch}`"),
-            ),
-            Pick::Tag(tag) => (
-                "--tags",
-                format!("refs/tags/{tag}"),
-                Some(without_v(tag).to_owned()),
-                format!("there is no tag `{tag}`"),
-            ),
+    fn find(&self, kind: &RefKind, name: &str) -> Result<String, String> {
+        if let Some(commit) = self.find_ref(kind, name)? {
+            return Ok(commit);
+        }
+        let other = if kind.field == BRANCHES.field {
+            &TAGS
+        } else {
+            &BRANCHES
         };
-
-        let pattern = format!("{name}*");
-        let commit = list_refs(&[filter, "--", &self.source, &pattern])?
-            .remove(&name)
-            .ok_or(missing)?;
-        Ok((commit, version))
+        let hint = match self.find_ref(other, name)? {
+            Some(_) => format!(", but a {0} with this name, use `{0}`", other.field),
+            None => String::new(),
+        };
+        Err(format!("there is no {} `{name}`{hint}", kind.field))
     }
 
-    fn find_newest(&self, version_pick: &VersionPick) -> Result<(String, Option<String>), String> {
-        let tags = list_tags(&self.source)?;
-        let versions = tags.iter().map(|(tag, commit)| (without_v(tag), commit));
-        let (version, commit) = version_pick
-            .newest(versions)
-            .ok_or("no tag matches `version`")?;
-        Ok((commit.clone(), Some(version.to_owned())))
+    fn find_ref(&self, kind: &RefKind, name: &str) -> Result<Option<String>, String> {
+        let name = format!("{}{name}", kind.folder);
+        let pattern = format!("{name}*");
+        Ok(list_refs(&[kind.filter, "--", &self.source, &pattern])?.remove(&name))
     }
 }
+
+struct RefKind {
+    field: &'static str,
+    filter: &'static str,
+    folder: &'static str,
+}
+
+const BRANCHES: RefKind = RefKind {
+    field: "branch",
+    filter: "--heads",
+    folder: "refs/heads/",
+};
+
+const TAGS: RefKind = RefKind {
+    field: "tag",
+    filter: "--tags",
+    folder: "refs/tags/",
+};
 
 fn without_v(tag: &str) -> &str {
     tag.strip_prefix('v')
@@ -130,6 +151,12 @@ fn check_pick(declaration: &Declaration, problems: &mut Vec<String>) -> Option<P
         (None, None, None, None) => Some(Pick::DefaultBranch),
         (Some(branch), None, None, None) => Some(Pick::Branch(branch.to_string())),
         (None, Some(commit), None, None) => check_commit(commit, problems),
+        (None, None, Some(tag), None) if tag.starts_with(['^', '~', '<', '>', '*']) => {
+            problems.push(format!(
+                "`{tag}` is a range, use `version` instead of `tag`"
+            ));
+            None
+        }
         (None, None, Some(tag), None) => Some(Pick::Tag(tag.to_string())),
         (None, None, None, Some(range)) => {
             let prerelease = declaration.prerelease.unwrap_or_default();
@@ -280,7 +307,8 @@ mod tests {
             pick,
             submodules: false,
         }
-        .find_commit()
+        .look_up()
+        .map(|found| (found.commit.unwrap_or_default(), found.version))
     }
 
     #[test]
@@ -316,7 +344,7 @@ mod tests {
         }
         assert_eq!(
             find_commit(&repo, range("^2")),
-            Err("no tag matches `version`".to_owned())
+            Err("no tag matches `^2`".to_owned())
         );
     }
 
@@ -325,11 +353,11 @@ mod tests {
         let repo = TestRepo::new("missing-picks");
         assert_eq!(
             find_commit(&repo, Pick::Branch("v1.0".to_owned())),
-            Err("there is no branch `v1.0`".to_owned())
+            Err("there is no branch `v1.0`, but a tag with this name, use `tag`".to_owned())
         );
         assert_eq!(
             find_commit(&repo, Pick::Tag("main".to_owned())),
-            Err("there is no tag `main`".to_owned())
+            Err("there is no tag `main`, but a branch with this name, use `branch`".to_owned())
         );
         assert_eq!(
             find_commit(&repo, Pick::Tag("v1".to_owned())),
@@ -387,7 +415,22 @@ mod tests {
                 },
                 commit: Some(commit),
                 version: Some("1.0".to_owned()),
+                newer_prerelease: None,
             })
+        );
+    }
+
+    #[test]
+    fn a_tag_is_not_a_range() {
+        let declaration = Declaration {
+            tag: Some("^1.2".to_owned()),
+            ..Declaration::default()
+        };
+        let mut problems = Vec::new();
+        assert_eq!(check_pick(&declaration, &mut problems), None);
+        assert_eq!(
+            problems,
+            ["`^1.2` is a range, use `version` instead of `tag`"]
         );
     }
 }
