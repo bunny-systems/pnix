@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -6,6 +7,7 @@ use std::thread;
 use std::time::Instant;
 
 use climax::pound::Parse;
+use climax::pound::complete::{Candidate, Partial};
 
 use crate::check::Problem;
 use crate::collect::collect;
@@ -36,9 +38,10 @@ enum Command {
     /// Looks up the newest version of every pin and writes it to the lock.
     Update {
         /// Pins or groups, all of them if there is none.
+        #[pound(complete = pin_and_group_names)]
         pins: Vec<String>,
         /// Leaves out a pin or a group, can be repeated.
-        #[pound(long, value_name = "PIN")]
+        #[pound(long, value_name = "PIN", complete = pin_and_group_names)]
         exclude: Vec<String>,
         /// Updates the named pins even if they are frozen.
         #[pound(long)]
@@ -53,9 +56,10 @@ enum Command {
     /// Shows what `pnix update` would change, without changing anything.
     Look {
         /// Pins or groups, all of them if there is none.
+        #[pound(complete = pin_and_group_names)]
         pins: Vec<String>,
         /// Leaves out a pin or a group, can be repeated.
-        #[pound(long, value_name = "PIN")]
+        #[pound(long, value_name = "PIN", complete = pin_and_group_names)]
         exclude: Vec<String>,
         /// Shows a link to the changes of every outdated pin.
         #[pound(long)]
@@ -64,6 +68,7 @@ enum Command {
     /// Downloads a pin from another server, if its own one is not reachable.
     Download {
         /// The pin, as it is in the lock.
+        #[pound(complete = pin_names)]
         pin: String,
         /// A repo or an archive with the same content.
         #[pound(long, value_name = "URL")]
@@ -249,6 +254,33 @@ fn check_nix_files(folder: &Path) -> Result<(), Vec<Problem>> {
             "`.pnix` does not fit this version of pnix, run `pnix init` first".to_owned(),
         )),
     }
+}
+
+// The declarations would have to be evaluated first, which is too slow here.
+fn locked_pins() -> Option<Lock> {
+    let project = find_project(&env::current_dir().ok()?)?;
+    Lock::read(&project.join(FOLDER).join(LOCK)).ok()
+}
+
+fn pin_names(_: &Partial<'_, '_>, _: &str) -> Vec<Candidate> {
+    let pins = locked_pins().map(|lock| lock.pins).unwrap_or_default();
+    pins.into_iter()
+        .map(|(name, entry)| {
+            Candidate::new(name).help(entry.declaration.source.unwrap_or_default())
+        })
+        .collect()
+}
+
+fn pin_and_group_names(line: &Partial<'_, '_>, typed: &str) -> Vec<Candidate> {
+    let pins = locked_pins().map(|lock| lock.pins).unwrap_or_default();
+    let groups: BTreeSet<String> = pins
+        .into_values()
+        .flat_map(|entry| entry.declaration.groups.unwrap_or_default())
+        .collect();
+    let groups = groups
+        .into_iter()
+        .map(|group| Candidate::new(group).help("group"));
+    pin_names(line, typed).into_iter().chain(groups).collect()
 }
 
 fn find_project(start: &Path) -> Option<PathBuf> {

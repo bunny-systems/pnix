@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::apply::build_patched;
+use crate::apply::{Patched, build_patched};
 use crate::declaration::Declaration;
 use crate::download::{Downloaded, download};
 use crate::found::{Fetcher, Found};
@@ -171,18 +171,24 @@ impl LockEntry {
             .map(|patch| patch.lock(old_patches, project))
             .collect::<Result<_, _>>()?;
         let patches: Vec<LockedPatch> = ready.iter().map(|patch| patch.locked.clone()).collect();
-        let same_patches = old
+        let same = old
             .map(|old| &old.locked)
-            .filter(|old| old.fetch == fetch && old.patches == patches);
-        let patched_hash = match same_patches {
-            _ if patches.is_empty() => None,
-            Some(old) => old.patched_hash.clone(),
+            .filter(|old| has_same_content(old, &fetch, &patches));
+        let (patches, patched_hash) = match same {
+            _ if patches.is_empty() => (patches, None),
+            Some(old) => (old.patches.clone(), old.patched_hash.clone()),
             None => {
                 let source = match path {
                     Some(path) => path,
                     None => locked_source(&fetcher, fetch.hash.as_ref())?,
                 };
-                Some(build_patched(&source, &ready)?)
+                let Patched { hash, merged } = build_patched(&source, &ready)?;
+                let patches = patches
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, patch)| patch.with_merged(merged.contains(&index)))
+                    .collect();
+                (patches, hash)
             }
         };
 
@@ -256,9 +262,11 @@ impl LockEntry {
             );
             patches.push(ready.locked);
         }
-        let patched_hash = old
-            .filter(|old| old.fetch == fetch && old.patches == patches)
-            .and_then(|old| old.patched_hash.clone());
+        let (patches, patched_hash) =
+            match old.filter(|old| has_same_content(old, &fetch, &patches)) {
+                Some(old) => (old.patches.clone(), old.patched_hash.clone()),
+                None => (patches, None),
+            };
 
         let entry = LockEntry {
             declaration: declaration_in(project, declaration),
@@ -277,6 +285,13 @@ impl LockEntry {
             notes,
         })
     }
+}
+
+fn has_same_content(old: &Locked, fetch: &Fetch, patches: &[LockedPatch]) -> bool {
+    let is_same = |(old, new): (&LockedPatch, &LockedPatch)| old.is_same(new);
+    old.fetch == *fetch
+        && old.patches.len() == patches.len()
+        && old.patches.iter().zip(patches).all(is_same)
 }
 
 fn look_up(

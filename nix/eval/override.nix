@@ -86,7 +86,8 @@ let
       written,
     }:
     let
-      count = builtins.length (pins.${name}.locked.patches or [ ]);
+      isApplied = patch: !(patch.merged or false);
+      count = builtins.length (builtins.filter isApplied (pins.${name}.locked.patches or [ ]));
       patches =
         if count == 0 then
           ""

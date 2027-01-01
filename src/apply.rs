@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -6,31 +7,73 @@ use crate::patch::ReadyPatch;
 use crate::program::{not_started, run};
 use crate::temp_folder::TempFolder;
 
-pub(crate) fn build_patched(source: &Path, patches: &[ReadyPatch]) -> Result<String, String> {
+#[derive(Debug, PartialEq)]
+pub(crate) struct Patched {
+    // There is none if the source already contains every patch.
+    pub(crate) hash: Option<String>,
+    pub(crate) merged: BTreeSet<usize>,
+}
+
+pub(crate) fn build_patched(source: &Path, patches: &[ReadyPatch]) -> Result<Patched, String> {
+    let mut merged = BTreeSet::new();
+    while merged.len() < patches.len() {
+        match build_without(&merged, source, patches)? {
+            Built::Hash(hash) => {
+                return Ok(Patched {
+                    hash: Some(hash),
+                    merged,
+                });
+            }
+            Built::FoundMerged(index) => merged.insert(index),
+        };
+    }
+    Ok(Patched { hash: None, merged })
+}
+
+enum Built {
+    Hash(String),
+    FoundMerged(usize),
+}
+
+// A merged patch leaves rejected changes behind, so the next try needs a new copy.
+fn build_without(
+    merged: &BTreeSet<usize>,
+    source: &Path,
+    patches: &[ReadyPatch],
+) -> Result<Built, String> {
     let temp = TempFolder::new()?;
     let folder = temp.path().join("source");
     run(Command::new("cp").arg("-R").arg(source).arg(&folder))?;
     run(Command::new("chmod").args(["-R", "u+w"]).arg(&folder))?;
 
-    for patch in patches {
-        apply(&folder, patch)?;
+    for (index, patch) in patches.iter().enumerate() {
+        if merged.contains(&index) {
+            continue;
+        }
+        match apply(&folder, patch)? {
+            Applied::Now => {}
+            Applied::Before => return Ok(Built::FoundMerged(index)),
+        }
     }
     store_folder(&folder)?;
-    hash_folder(&folder)
+    hash_folder(&folder).map(Built::Hash)
 }
 
-fn apply(folder: &Path, patch: &ReadyPatch) -> Result<(), String> {
+enum Applied {
+    Now,
+    Before,
+}
+
+fn apply(folder: &Path, patch: &ReadyPatch) -> Result<Applied, String> {
     let is_already_applied = run_patch(folder, patch, &["--reverse", "--force", "--dry-run"])?;
     let applied = run_patch(folder, patch, &["--forward", "--batch"])?;
 
-    let name = patch.locked.name();
     match (applied, is_already_applied) {
-        (Ok(()), _) => Ok(()),
-        (Err(_), Ok(())) => Err(format!(
-            "patch `{name}` is already in the source, remove it"
-        )),
+        (Ok(()), _) => Ok(Applied::Now),
+        (Err(_), Ok(())) => Ok(Applied::Before),
         (Err(output), Err(_)) => Err(format!(
-            "patch `{name}` does not fit\n{}",
+            "patch `{}` does not fit\n{}",
+            patch.locked.name(),
             what_failed(&output)
         )),
     }
@@ -139,6 +182,7 @@ mod tests {
                 locked: LockedPatch::File {
                     path: format!("./{name}"),
                     hash: String::new(),
+                    merged: false,
                 },
                 file: self.patches.path().join(name),
                 not_fixed: None,
@@ -159,7 +203,9 @@ mod tests {
         }
 
         fn patched(&self, commit: &str, patches: &[ReadyPatch]) -> Result<String, String> {
-            build_patched(self.checkout(commit).path(), patches)
+            let patched = build_patched(self.checkout(commit).path(), patches)?;
+            assert_eq!(patched.merged, BTreeSet::new());
+            Ok(patched.hash.unwrap())
         }
     }
 
@@ -216,15 +262,27 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_that_is_already_in_the_source_can_be_removed() {
+    fn merged_patches_are_left_out() {
         let source = Source::new("apply-merged");
         source.replace("foot", "line 20\n", "LINE 20\n");
         source.write("new", "new\n");
-        let patch = source.patch("1.patch");
-        assert_eq!(
-            source.patched("HEAD", &[patch]),
-            Err("patch `./1.patch` is already in the source, remove it".to_owned())
-        );
+        source.patch("merged.patch");
+        source.replace("foot", "line 30\n", "LINE 30\n");
+        source.patch("needed.patch");
+        let build = |names: &[&str]| {
+            let patches: Vec<_> = names.iter().map(|name| source.patch_again(name)).collect();
+            build_patched(source.checkout("HEAD~1").path(), &patches).unwrap()
+        };
+
+        let expected = Some(source.hash("HEAD"));
+        for (names, hash, merged) in [
+            (&["merged.patch", "needed.patch"][..], expected.clone(), 0),
+            (&["needed.patch", "merged.patch"], expected, 1),
+            (&["merged.patch"], None, 0),
+        ] {
+            let merged = BTreeSet::from([merged]);
+            assert_eq!(build(names), Patched { hash, merged }, "{names:?}");
+        }
     }
 
     #[test]

@@ -226,7 +226,7 @@ fn changed_patch_files<'a>(
     project: &Path,
 ) -> impl Iterator<Item = &'a str> {
     patches.iter().filter_map(move |patch| match patch {
-        LockedPatch::File { path, hash } => {
+        LockedPatch::File { path, hash, .. } => {
             let is_same = hash_file(&project.join(path)).is_ok_and(|now| now == *hash);
             (!is_same).then_some(path.as_str())
         }
@@ -730,6 +730,42 @@ mod tests {
         repo.git(&["commit", "--quiet", "--allow-empty", "--message=two"]);
         let newer = run(&repo, SELF, &old, false).unwrap().lock;
         assert_ne!(newer.pins["foot"].locked.fetch.hash, marked);
+    }
+
+    #[test]
+    fn a_merged_patch_does_not_hold_back_its_pin() {
+        let repo = TestRepo::new("update-merged-patch");
+        let project = Path::new(repo.url());
+        let commit = |content: &str| {
+            fs::write(project.join("foot"), content).unwrap();
+            repo.git(&["add", "foot"]);
+            repo.git(&["commit", "--quiet", "--message=foot"]);
+        };
+        let diff = "--- a/foot\n+++ b/foot\n@@ -1 +1 @@\n-one\n+two\n";
+        fs::write(project.join("fix.patch"), diff).unwrap();
+        commit("one\n");
+
+        let pins = r#"pins.foot = { source = ./.; type = "git"; patches = [ ./fix.patch ]; };"#;
+        let mut lock = empty_lock();
+        for (content, expected, is_merged) in [
+            (None, Outcome::New, false),
+            (Some("two\n"), Outcome::Updated, true),
+            (None, Outcome::Unchanged, true),
+            (Some("one\n"), Outcome::Updated, false),
+        ] {
+            if let Some(content) = content {
+                commit(content);
+            }
+            let update = run(&repo, pins, &lock, false).unwrap();
+            let locked = &update.lock.pins["foot"].locked;
+            assert_eq!(outcomes(&update), [("foot", &expected)]);
+            assert_eq!(locked.patches[0].is_merged(), is_merged);
+            assert_eq!(locked.patched_hash.is_none(), is_merged);
+            lock = update.lock;
+            let look = run_as(&repo, pins, &lock, "", Action::Look);
+            assert_eq!(outcomes(&look), [("foot", &Outcome::Unchanged)]);
+            assert_eq!(look.lock, lock);
+        }
     }
 
     #[test]

@@ -174,6 +174,7 @@ impl Entries<'_> {
             }
         }
         if !matches!(outcome, Outcome::Failed(_)) {
+            row.details.extend(self.merged_patches());
             row.details.extend(self.moving_patches());
         }
         row.details.extend(self.notes.iter().map(|note| match note {
@@ -223,7 +224,10 @@ impl Entries<'_> {
         let declared = new.declaration.patches.as_deref().unwrap_or_default();
 
         let changed = (0..patches.len())
-            .filter(|&index| old.get(index) != Some(&patches[index]))
+            .filter(|&index| {
+                !old.get(index)
+                    .is_some_and(|old| old.is_same(&patches[index]))
+            })
             .map(|index| {
                 let word = if index < old.len() {
                     "changed"
@@ -239,6 +243,22 @@ impl Entries<'_> {
         changed.chain(removed).collect()
     }
 
+    fn merged_patches(&self) -> Vec<Vec<Part>> {
+        let Some(entry) = self.new else {
+            return Vec::new();
+        };
+        let declared = entry.declaration.patches.iter().flatten();
+        (1..)
+            .zip(declared.zip(&entry.locked.patches))
+            .filter(|(_, (_, locked))| locked.is_merged())
+            .map(|(number, (declared, _))| {
+                warning(&format!(
+                    "patch {number} is already in the source, remove it: {declared}"
+                ))
+            })
+            .collect()
+    }
+
     fn moving_patches(&self) -> Vec<Vec<Part>> {
         let Some(entry) = self.new else {
             return Vec::new();
@@ -246,7 +266,7 @@ impl Entries<'_> {
         let declared = entry.declaration.patches.iter().flatten();
         (1..)
             .zip(declared.zip(&entry.locked.patches))
-            .filter(|(_, (declared, locked))| can_move(declared, locked))
+            .filter(|(_, (declared, locked))| !locked.is_merged() && can_move(declared, locked))
             .flat_map(|(number, (_, locked))| {
                 let url = locked.name();
                 let reason = self.not_fixed.get(url).into_iter();
@@ -526,6 +546,25 @@ mod tests {
         assert_eq!(
             updated(fixed("b"), json!({})),
             ["Updated | 08188e7 | patches changed", "patch 1 removed"]
+        );
+    }
+
+    #[test]
+    fn a_merged_patch_can_be_removed() {
+        let url = "https://github.com/foo/bar/pull/12.diff";
+        let merged = json!({ "patches": [{ "url": url, "hash": url, "merged": true }] });
+        let before = pin(OLD, 0, patch(url));
+        assert_eq!(
+            shown(
+                Outcome::Updated,
+                Some(before),
+                Some(pin(NEW, 0, merged)),
+                false
+            ),
+            [
+                "Updated | 08188e7 | → 5c2a91f",
+                "warning: patch 1 is already in the source, remove it: https://github.com/foo/bar/pull/12.diff"
+            ]
         );
     }
 

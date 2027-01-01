@@ -20,8 +20,26 @@ pub(crate) enum Patch {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum LockedPatch {
-    Url { url: String, hash: String },
-    File { path: String, hash: String },
+    Url {
+        url: String,
+        hash: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        merged: bool,
+    },
+    File {
+        path: String,
+        hash: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        merged: bool,
+    },
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl LockedPatch {
@@ -30,6 +48,26 @@ impl LockedPatch {
             LockedPatch::Url { url, .. } => url,
             LockedPatch::File { path, .. } => path,
         }
+    }
+
+    pub(crate) fn is_merged(&self) -> bool {
+        match self {
+            LockedPatch::Url { merged, .. } | LockedPatch::File { merged, .. } => *merged,
+        }
+    }
+
+    pub(crate) fn with_merged(mut self, is_merged: bool) -> LockedPatch {
+        match &mut self {
+            LockedPatch::Url { merged, .. } | LockedPatch::File { merged, .. } => {
+                *merged = is_merged;
+            }
+        }
+        self
+    }
+
+    // Whether a patch is merged depends on the source, not on the patch.
+    pub(crate) fn is_same(&self, other: &LockedPatch) -> bool {
+        self.clone().with_merged(false) == other.clone().with_merged(false)
     }
 }
 
@@ -53,7 +91,11 @@ impl Patch {
                     Err(error) => (url.clone(), Some(error)),
                 };
                 Ok(ReadyPatch {
-                    locked: LockedPatch::Url { url, hash },
+                    locked: LockedPatch::Url {
+                        url,
+                        hash,
+                        merged: false,
+                    },
                     file: path,
                     not_fixed,
                 })
@@ -64,7 +106,11 @@ impl Patch {
                     .map_err(|error| format!("could not read patch `{path}`: {error}"))?;
                 check_diff(&path, file)?;
                 Ok(ReadyPatch {
-                    locked: LockedPatch::File { path, hash },
+                    locked: LockedPatch::File {
+                        path,
+                        hash,
+                        merged: false,
+                    },
                     file: file.clone(),
                     not_fixed: None,
                 })
@@ -86,7 +132,7 @@ impl Patch {
         old.iter()
             .find(is_same)
             .filter(|_| commits.split("...").all(is_full_commit))
-            .cloned()
+            .map(|patch| patch.clone().with_merged(false))
     }
 
     pub(crate) fn check(text: &str, problems: &mut Vec<String>) -> Option<Patch> {
@@ -111,7 +157,9 @@ fn fixed_url(url: &str, hash: &str, old: &[LockedPatch]) -> Result<Option<String
         return Ok(None);
     };
     let already_fixed = old.iter().find_map(|patch| match patch {
-        LockedPatch::Url { url, hash: old } if old == hash && pull_request.is_fixed_url(url) => {
+        LockedPatch::Url { url, hash: old, .. }
+            if old == hash && pull_request.is_fixed_url(url) =>
+        {
             Some(url.clone())
         }
         LockedPatch::Url { .. } | LockedPatch::File { .. } => None,
@@ -167,6 +215,7 @@ mod tests {
                 path: "./my fix.patch".to_owned(),
                 hash: "sha256:eff859f83086b0c226a41ad2a4970a82949c750180bb251c97b8a5bde5f3f42e"
                     .to_owned(),
+                merged: false,
             })
         );
         assert_eq!(
@@ -174,6 +223,7 @@ mod tests {
             Ok(LockedPatch::Url {
                 url,
                 hash: DIFF_HASH.to_owned(),
+                merged: false,
             })
         );
     }
@@ -185,8 +235,11 @@ mod tests {
             let old = LockedPatch::Url {
                 url: locked.to_owned(),
                 hash: DIFF_HASH.to_owned(),
+                merged: true,
             };
-            Patch::Url(url.to_owned()).cannot_change(&[old]).is_some()
+            let same = Patch::Url(url.to_owned()).cannot_change(&[old]);
+            assert!(!same.as_ref().is_some_and(LockedPatch::is_merged));
+            same.is_some()
         };
         for (end, expected) in [
             (format!("commit/{commit}.patch"), true),
@@ -239,6 +292,7 @@ mod tests {
         for text in [
             r#"{"url":"https://example.org/12.diff","hash":"sha256-abc"}"#,
             r#"{"path":"./fix.patch","hash":"sha256-abc"}"#,
+            r#"{"path":"./fix.patch","hash":"sha256-abc","merged":true}"#,
         ] {
             let patch: LockedPatch = serde_json::from_str(text).unwrap();
             assert_eq!(serde_json::to_string(&patch).unwrap(), text);

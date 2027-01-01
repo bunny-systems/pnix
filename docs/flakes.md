@@ -62,6 +62,32 @@ pins.hyprland = {
 
 Run `pnix update --stay` after you change these fields.
 
+### With the input of another pin
+
+Some flakes belong together and should use the same version of an input. For example, hypridle can use the
+hyprlang that Hyprland brings:
+
+```nix
+sources = import ./.pnix {
+  allFollows = {
+    nixpkgs = "nixpkgs";
+    hyprlang = sources.hyprland.inputs.hyprlang;
+  };
+};
+```
+
+Hyprland has to keep its own hyprlang. Otherwise the input would replace itself, and Nix stops with
+`infinite recursion encountered`:
+
+```nix
+pins.hyprland = {
+  source = "https://github.com/hyprwm/Hyprland";
+  excludeFollows = [ "hyprlang" ];
+};
+```
+
+`sources` has to be defined in a `let`, because it refers to itself here.
+
 ## Use pnix in your own flake
 
 Your `flake.nix` can load the pins and needs no inputs of its own:

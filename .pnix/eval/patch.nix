@@ -26,12 +26,14 @@ let
 
   fetchPatch = patch: fetch (patch // { kind = if patch ? url then "fetchurl" else "file"; });
 
+  isNeeded = patch: !(patch.merged or false);
+
   patched =
     locked: source:
     (pkgs.applyPatches {
       name = "source";
       src = source;
-      patches = map fetchPatch locked.patches;
+      patches = map fetchPatch (builtins.filter isNeeded locked.patches);
       patchFlags = [
         "-p1"
         "--no-backup-if-mismatch"
@@ -44,4 +46,4 @@ let
         allowSubstitutes = true;
       });
 in
-locked: source: if locked ? patches then (patched locked source).outPath else source
+locked: source: if locked ? patchedHash then (patched locked source).outPath else source

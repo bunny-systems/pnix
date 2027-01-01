@@ -26,6 +26,8 @@ If a declaration contains a mistake, pnix lists all mistakes and changes nothing
 
 `pnix update` also protects your sources from Nix's garbage collection.
 
+In bash, fish and zsh, the Tab key completes the names of pins and groups that are in the lock.
+
 ## See what is new
 
 ```sh

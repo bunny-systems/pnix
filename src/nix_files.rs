@@ -307,6 +307,32 @@ mod tests {
     }
 
     #[test]
+    fn merged_patches_are_not_applied() {
+        let repo = repo_with_patches("nix-patches-merged");
+        let pins = format!("{PATCHED_PIN} pins.nixpkgs.source = ./nixpkgs;");
+        let source = lock(&repo, &pins).pins["foot"].locked.fetch.hash.clone();
+
+        fs::write(Path::new(repo.url()).join("foot"), "two\n").unwrap();
+        repo.git(&["commit", "--quiet", "--all", "--message=merged"]);
+        lock(&repo, &pins);
+        let patches = "(builtins.fromJSON
+            (builtins.unsafeDiscardStringContext sources.foot.outPath)).patches";
+        assert_eq!(evaluate(&repo, patches), Ok(json!([diff("two", "three")])));
+
+        let only_merged = pins.replace("./second.diff", "");
+        let all_merged = lock(&repo, &only_merged).pins["foot"].locked.clone();
+        assert_ne!(all_merged.fetch.hash, source);
+        assert_eq!(
+            evaluate(&repo, "builtins.readFile (sources.foot + \"/foot\")"),
+            Ok(json!("two\n"))
+        );
+        assert_eq!(
+            evaluate(&repo, "sources.foot.narHash"),
+            Ok(json!(all_merged.fetch.hash))
+        );
+    }
+
+    #[test]
     fn all_follows_chooses_the_nixpkgs_for_patches() {
         let repo = repo_with_patches("nix-patches-nixpkgs");
         lock(

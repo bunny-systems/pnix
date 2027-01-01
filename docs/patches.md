@@ -59,13 +59,23 @@ built on a new machine once the pull request changes.
 To use a pull request exactly as it is now, use the url of its commits instead:
 `/compare/<commit before the first>...<last commit>.diff`. Write both commits with all 40 characters.
 
+## Remove a merged patch
+
+Once the change is merged, the pin no longer needs the patch. pnix then updates the pin without it and
+reminds you to remove it:
+
+```
+Updated 1
+  hyprland   5e21432 → 9c0f1ab   +3 days
+               warning: patch 1 is already in the source, remove it: ./my-fix.patch
+```
+
 ## Fix a patch that fails
 
 If a patch fails, the pin stays at its old version, and pnix shows the reason:
 
 | message | what to do |
 |---|---|
-| `is already in the source, remove it` | The change was merged. Remove the patch. |
 | `does not fit` | The source changed in the same place. Look for a newer version of the patch, or [hold the pin](updating.md#hold-a-pin). |
 | `is not a diff` | The url leads to a web page. Check [the end of the url](#get-the-url-of-a-patch). |
 | `is empty` | The branch or pull request contains no changes. |
