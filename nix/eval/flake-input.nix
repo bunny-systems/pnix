@@ -51,12 +51,17 @@ let
         url,
         rev,
         submodules ? false,
+        exportIgnore ? false,
         ...
       }:
       {
         kind = "fetchGit";
-        exportIgnore = false;
-        inherit url rev submodules;
+        inherit
+          url
+          rev
+          submodules
+          exportIgnore
+          ;
       };
 
     path = { path, ... }: {
