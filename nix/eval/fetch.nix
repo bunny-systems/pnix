@@ -45,6 +45,8 @@ let
           url = localUrl url;
           narHash = hash;
           allRefs = isBefore220;
+          # Otherwise Nix asks the server for the default branch every time.
+          ref = "HEAD";
         }
         // (if isBefore220 then { } else builtins.intersectAttrs { exportIgnore = null; } fetch)
       )).outPath;

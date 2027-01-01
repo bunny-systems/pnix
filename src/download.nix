@@ -19,7 +19,8 @@ let
 in
 {
   fetchTarball = sourceOf (builtins.fetchTree (arguments // { type = "tarball"; }));
-  fetchGit = sourceOf (builtins.fetchGit arguments);
+  # Without `ref`, Nix asks the server for the default branch.
+  fetchGit = sourceOf (builtins.fetchGit (arguments // { ref = "HEAD"; }));
   fetchurl = rec {
     path = builtins.fetchurl { # nib: ignore[unpinned-fetch]
       inherit (arguments) url;
