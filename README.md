@@ -1,6 +1,6 @@
 # pnix
 
-Pin your Nix inputs without flakes or experimental features.
+[Another competing standard](https://xkcd.com/927/) for pinning your Nix inputs without flakes or experimental features.
 
 **[Get started](docs/getting-started.md)** · **[All guides](#guides)** · **[Coming from the Python version?](docs/migrating.md)**
 
@@ -101,7 +101,9 @@ nix-shell
 cargo test
 ```
 
-Report bugs and ideas in the [issues](https://github.com/bunny-systems/pnix/issues).
+The main repo is [on GitHub](https://github.com/bunny-systems/pnix). Copies elsewhere, such as on Tangled,
+are mirrors. Please report bugs and ideas in the [issues on GitHub](https://github.com/bunny-systems/pnix/issues),
+and open pull requests there too.
 
 ## License
 
