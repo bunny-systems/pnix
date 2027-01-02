@@ -125,10 +125,7 @@ fn init() -> Result<ExitCode, Vec<Problem>> {
 
     let shown = folder.strip_prefix(&here).unwrap_or(&folder).display();
     match before {
-        State::Missing => {
-            print_line(&format!("created `{shown}`"));
-            print_line(NEXT_STEPS);
-        }
+        State::Missing => print_line(&format!("created `{shown}`\n{NEXT_STEPS}")),
         State::DoesNotFit | State::Outdated => print_line(&format!("updated `{shown}`")),
         State::Current => print_line(&format!("`{shown}` is already up to date")),
     }

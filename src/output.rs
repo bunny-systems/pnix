@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, BufWriter, IsTerminal, Stderr, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use crate::check::Problem;
 use crate::report::{Group, Part, Row, Tone, amount};
 use crate::update::Progress;
 
+const PADDING: usize = 2;
 const INDENT: usize = 2;
 const SPACE: usize = 3;
 const ARROW: &str = " → ";
@@ -22,9 +24,12 @@ const FRAME: Duration = Duration::from_millis(80);
 type Display = Option<Renderer<BufWriter<Stderr>>>;
 
 static DISPLAY: Mutex<Display> = Mutex::new(None);
+static HAS_PRINTED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn print_sections(sections: &BTreeMap<Group, Vec<Row>>, summary: &str) {
-    let line_width = terminal_width_or_default().min(LONGEST_LINE);
+    let line_width = terminal_width_or_default()
+        .saturating_sub(PADDING)
+        .min(LONGEST_LINE);
     let mut page = sections_page(sections, line_width);
     page.write(summary, Style::default());
     print(&page, io::stdout());
@@ -40,6 +45,7 @@ pub(crate) fn show_progress(progress: &Receiver<Progress>, start: Instant) {
     // In one piece, or the cursor can be seen moving while a frame is drawn.
     let renderer = Renderer::new(BufWriter::new(stream)).width(terminal_width_or_default());
     *display() = Some(renderer);
+    let is_first = !HAS_PRINTED.load(Ordering::Relaxed);
     let mut running = Running::default();
     loop {
         match progress.recv_timeout(FRAME) {
@@ -48,7 +54,7 @@ pub(crate) fn show_progress(progress: &Receiver<Progress>, start: Instant) {
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if !running.pins.is_empty() {
-            let page = running.page(start.elapsed());
+            let page = padded(&running.page(start.elapsed()), is_first);
             let mut page = if has_colours { page } else { plain(&page) };
             let last_row = page.height().saturating_sub(1);
             page.set_cursor(Position {
@@ -312,10 +318,36 @@ fn plain(page: &Surface) -> Surface {
     plain
 }
 
+fn padded(page: &Surface, is_first: bool) -> Surface {
+    let mut padded = Surface::new();
+    if is_first {
+        padded.newline();
+    }
+    for (index, row) in page.rows().iter().enumerate() {
+        if index > 0 {
+            padded.newline();
+        }
+        if !row.is_empty() {
+            padded.write(" ".repeat(PADDING), Style::default());
+        }
+        for cell in row.cells() {
+            padded.write(&cell.text, cell.style);
+        }
+    }
+    padded
+}
+
 // A closed pipe, such as `pnix update | head`, is no reason to fail.
 fn print(page: &Surface, mut stream: impl Write + IsTerminal) {
-    if has_colours(&stream) {
-        let _ = Renderer::new(&mut stream).draw_surface(page.clone());
+    if stream.is_terminal() {
+        let is_first = !HAS_PRINTED.swap(true, Ordering::Relaxed);
+        let page = padded(page, is_first);
+        let page = if has_colours(&stream) {
+            page
+        } else {
+            plain(&page)
+        };
+        let _ = Renderer::new(&mut stream).draw_surface(page);
     } else {
         let _ = write!(stream, "{}", page.plain_text());
     }
@@ -325,6 +357,20 @@ fn print(page: &Surface, mut stream: impl Write + IsTerminal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_lines_with_text_are_padded() {
+        let mut page = Surface::new();
+        page.write("New 1\n  foot\n\n1 pin", Style::default());
+        assert_eq!(
+            padded(&page, true).plain_text(),
+            "\n  New 1\n    foot\n\n  1 pin"
+        );
+        assert_eq!(
+            padded(&page, false).plain_text(),
+            "  New 1\n    foot\n\n  1 pin"
+        );
+    }
 
     fn part(tone: Tone, text: &str) -> Option<Part> {
         Some(Part {
