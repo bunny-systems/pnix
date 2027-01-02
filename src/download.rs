@@ -61,10 +61,12 @@ pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> 
 
 // Nix then uses the file from the last time, without an error.
 fn why_not_reachable(warnings: &str) -> Option<String> {
+    let (warnings, _) = warnings.split_once("; using cached version")?;
+    let warnings = nix::without_page(warnings);
     let reason = warnings
-        .lines()
-        .find_map(|line| line.strip_suffix("; using cached version"))?;
-    Some(reason.trim_start_matches("warning: ").to_owned())
+        .rsplit_once("warning: ")
+        .map_or(warnings, |(_, reason)| reason);
+    Some(reason.trim_start_matches("error: ").to_owned())
 }
 
 fn is_zip(fetcher: &Fetcher) -> bool {
@@ -167,6 +169,23 @@ mod tests {
         );
         assert_eq!(downloaded.date, None);
         assert_eq!(fs::read_to_string(downloaded.path).unwrap(), "hello");
+    }
+
+    #[test]
+    fn the_page_of_a_server_is_not_part_of_the_reason() {
+        let page = "\n\nresponse body:\n\n<html>\nwarning: gone\n</html>";
+        for (warning, reason) in [
+            ("warning: HTTP error 404".to_owned(), "HTTP error 404"),
+            (format!("warning: HTTP error 404{page}"), "HTTP error 404"),
+            (
+                format!("warning: unknown setting\nwarning: error: HTTP error 404{page}"),
+                "HTTP error 404",
+            ),
+        ] {
+            let warnings = format!("{warning}; using cached version\n");
+            assert_eq!(why_not_reachable(&warnings).as_deref(), Some(reason));
+        }
+        assert_eq!(why_not_reachable("warning: unknown setting\n"), None);
     }
 
     #[test]

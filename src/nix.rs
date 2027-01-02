@@ -82,13 +82,21 @@ fn hash(path: &Path, arguments: &[&str]) -> Result<String, String> {
     Ok(hash.trim().to_owned())
 }
 
+// Nix adds the whole page that a server sends with an error.
+pub(crate) fn without_page(message: &str) -> &str {
+    message
+        .rsplit_once("response body:")
+        .map_or(message, |(reason, _)| reason)
+        .trim_end()
+}
+
 fn last_error(stderr: &str) -> Vec<String> {
+    let stderr = without_page(stderr);
     let message = stderr
         .rsplit_once("error: ")
         .map_or(stderr, |(_, message)| message);
     message
         .lines()
-        .take_while(|line| line.trim() != "response body:")
         .filter(|line| !line.trim().is_empty())
         .map(str::to_owned)
         .collect()
@@ -100,7 +108,7 @@ mod tests {
 
     #[test]
     fn the_page_of_a_server_is_not_part_of_the_error() {
-        let stderr = "error:\n  … while calling\n\nerror: unable to download 'x': HTTP error 404\n\n       response body:\n\n       <html>";
+        let stderr = "error:\n  … while calling\n\nerror: unable to download 'x': HTTP error 404\n\n       response body:\n\n       <html>error: gone</html>";
         assert_eq!(
             last_error(stderr),
             ["unable to download 'x': HTTP error 404"]
