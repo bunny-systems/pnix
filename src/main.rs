@@ -33,6 +33,7 @@ mod test_repo;
 mod test_server;
 mod typo;
 mod update;
+mod upload_date;
 mod version;
 
 use std::process::ExitCode;

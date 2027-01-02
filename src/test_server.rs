@@ -2,6 +2,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread;
 
+pub(crate) const UPLOADED: &str = "Fri, 01 Jan 2027 16:29:57 GMT";
+
 pub(crate) struct TestServer {
     address: SocketAddr,
 }
@@ -32,7 +34,7 @@ fn answer(mut stream: &TcpStream, redirects: &[(&str, &str)]) {
     let path = request[0].split(' ').nth(1).unwrap();
     let answer = match redirects.iter().find(|(from, _)| *from == path) {
         Some((_, to)) => format!("302 Found\r\nLocation: {to}"),
-        None => "200 OK".to_owned(),
+        None => format!("200 OK\r\nLast-Modified: {UPLOADED}"),
     };
     write!(
         stream,

@@ -8,11 +8,12 @@ use serde_json::Value;
 
 use crate::apply::{Patched, build_patched};
 use crate::declaration::Declaration;
-use crate::download::{Downloaded, download};
+use crate::download::{Downloaded, YEAR_2000, download};
 use crate::found::{Fetcher, Found};
 use crate::patch::{LockedPatch, ReadyPatch};
 use crate::pin::Pin;
 use crate::source_type::SourceType;
+use crate::upload_date::upload_date;
 
 const FORMAT: u32 = 1;
 
@@ -155,7 +156,15 @@ impl LockEntry {
         let (hash, date, path) = match same_commit {
             Some(old) => (old.fetch.hash.clone(), old.date, None),
             None => match download(&fetcher)? {
-                Some(Downloaded { hash, date, path }) => (Some(hash), date, Some(path)),
+                Some(downloaded) => {
+                    let date = date_of(
+                        &downloaded,
+                        &fetcher,
+                        commit.as_ref(),
+                        old.map(|old| &old.locked),
+                    );
+                    (Some(downloaded.hash), date, Some(downloaded.path))
+                }
                 None => (None, None, None),
             },
         };
@@ -215,6 +224,29 @@ impl LockEntry {
     }
 }
 
+// Some servers give another upload date for every download, so the same content keeps its date.
+fn date_of(
+    downloaded: &Downloaded,
+    fetcher: &Fetcher,
+    commit: Option<&String>,
+    old: Option<&Locked>,
+) -> Option<i64> {
+    let old_date = || {
+        old.filter(|old| old.fetch.hash.as_ref() == Some(&downloaded.hash))?
+            .date
+    };
+    let upload_date = || match fetcher {
+        Fetcher::FetchTarball { url } if commit.is_none() => {
+            upload_date(url).filter(|date| *date >= YEAR_2000)
+        }
+        Fetcher::FetchTarball { .. }
+        | Fetcher::FetchUrl { .. }
+        | Fetcher::FetchGit { .. }
+        | Fetcher::Path { .. } => None,
+    };
+    downloaded.date.or_else(old_date).or_else(upload_date)
+}
+
 impl LockEntry {
     // What `create` would lock, as far as it is known without downloading new sources.
     pub(crate) fn preview(
@@ -237,7 +269,10 @@ impl LockEntry {
             Some(old) if commit.is_some() => (old.fetch.hash.clone(), old.date),
             // The same url can have other content.
             Some(_) => match download(&fetcher)? {
-                Some(downloaded) => (Some(downloaded.hash), downloaded.date),
+                Some(downloaded) => {
+                    let date = date_of(&downloaded, &fetcher, None, old);
+                    (Some(downloaded.hash), date)
+                }
                 None => (None, None),
             },
         };
@@ -425,6 +460,7 @@ mod tests {
     use crate::check::check;
     use crate::collect::collect;
     use crate::test_repo::TestRepo;
+    use crate::test_server::TestServer;
 
     const RIVER: &str = r#"{
   "format": 1,
@@ -469,6 +505,38 @@ mod tests {
             },
         };
         Lock::new(BTreeMap::from([("river".to_owned(), entry)]))
+    }
+
+    #[test]
+    fn the_upload_date_is_the_last_choice() {
+        const ARCHIVE: i64 = 1_700_000_000;
+        const LOCKED: i64 = 1_600_000_000;
+        const UPLOAD: i64 = 1_798_820_997;
+
+        let server = TestServer::new(&[]);
+        let url = server.url("/foo.tar.gz");
+        let archive = Fetcher::FetchTarball { url: url.clone() };
+        let file = Fetcher::FetchUrl { url };
+        let commit = "fb9a580".to_owned();
+        let mut old = river().pins["river"].locked.clone();
+        old.date = Some(LOCKED);
+
+        let date = |date, hash: &str, fetcher, commit| {
+            let downloaded = Downloaded {
+                path: PathBuf::new(),
+                hash: hash.to_owned(),
+                date,
+            };
+            date_of(&downloaded, fetcher, commit, Some(&old))
+        };
+        assert_eq!(
+            date(Some(ARCHIVE), "sha256-abc", &archive, None),
+            Some(ARCHIVE)
+        );
+        assert_eq!(date(None, "sha256-abc", &archive, None), Some(LOCKED));
+        assert_eq!(date(None, "sha256-new", &archive, None), Some(UPLOAD));
+        assert_eq!(date(None, "sha256-new", &archive, Some(&commit)), None);
+        assert_eq!(date(None, "sha256-new", &file, None), None);
     }
 
     #[test]

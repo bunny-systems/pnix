@@ -52,6 +52,17 @@ The source can also be the url of an archive:
 pins.nixpkgs.source = "https://channels.nixos.org/nixos-unstable/nixexprs.tar.xz";
 ```
 
+The example is a Nix channel. pnix doesn't know the commit of an archive. If you build a NixOS system with
+`sources.nixpkgs.lib.nixosSystem`, its version therefore ends in `dirty`, and its date is the day on which
+the channel was uploaded. To see the commit there, pin the branch with the same name instead:
+
+```nix
+pins.nixpkgs = {
+  source = "https://github.com/NixOS/nixpkgs";
+  branch = "nixos-unstable";
+};
+```
+
 For a single file, set `type = "file"`:
 
 ```nix

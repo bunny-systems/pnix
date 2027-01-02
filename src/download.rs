@@ -9,7 +9,7 @@ use crate::program::Answer;
 const DOWNLOAD_NIX: &str = include_str!("download.nix");
 
 // Archives without a real date often say 1970 or 1980.
-const YEAR_2000: i64 = 946_684_800;
+pub(crate) const YEAR_2000: i64 = 946_684_800;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Downloaded {
