@@ -1,6 +1,6 @@
 [package]
 name = "pnix"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "EUPL-1.2"
 description = "Pins for Nix, declared in Nix"
