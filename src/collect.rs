@@ -62,11 +62,7 @@ pub(crate) fn collect(root: &Path) -> Result<Collection, Vec<Problem>> {
 }
 
 fn evaluate(file: &Path) -> Result<String, Vec<String>> {
-    nix::evaluate(
-        COLLECT_NIX,
-        &[("file", file.as_os_str())],
-        &[("experimental-features", "")],
-    )
+    nix::evaluate(COLLECT_NIX, &[("file", file.as_os_str())], &[])
 }
 
 fn read_answer(file: &Path, json: &str, collection: &mut Collection, problems: &mut Vec<Problem>) {

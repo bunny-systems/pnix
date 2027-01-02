@@ -81,7 +81,7 @@ fn stored_paths(locked: &Locked, project: &Path) -> Result<BTreeMap<String, Path
             ("project", project.as_os_str()),
             ("locked", locked_text.as_ref()),
         ],
-        &[("experimental-features", "")],
+        &[],
     )
     .map_err(|error| error.join("\n"))?;
     let Stored { source, patches } = serde_json::from_str(&answer)

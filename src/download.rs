@@ -37,7 +37,7 @@ pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> 
         &[("fetcher", fetcher_text.as_ref())],
         &[
             // Lix only has `fetchTree` together with flakes.
-            ("experimental-features", "fetch-tree flakes"),
+            ("extra-experimental-features", "fetch-tree flakes"),
             ("tarball-ttl", "0"),
         ],
     )

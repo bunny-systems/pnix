@@ -70,9 +70,7 @@ pub(crate) fn link_and_keep(link: &Path, stored: &Path) -> Result<(), String> {
 
 fn nix_store(arguments: &[&str]) -> Command {
     let mut command = Command::new("nix-store");
-    command
-        .args(["--option", "experimental-features", ""])
-        .args(arguments);
+    command.args(arguments);
     command
 }
 
