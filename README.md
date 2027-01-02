@@ -68,7 +68,7 @@ nix-build https://github.com/bunny-systems/pnix/archive/main.tar.gz
 
 To add pnix to your project, follow [Get started](docs/getting-started.md).
 
-`pnix update` needs Nix 2.19 or newer. pnix has not been tested with Lix or on macOS.
+`pnix update` needs Nix 2.19 or newer, or Lix 2.95 or newer. pnix has not been tested on macOS or ARM Linux.
 
 ## Guides
 

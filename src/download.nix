@@ -11,6 +11,25 @@ let
     in
     builtins.concatStringsSep "-" (builtins.filter builtins.isString parts);
 
+  isLix = builtins.match ".*-lix.*" builtins.nixVersion != null;
+
+  # `builtins.fetchurl` never asks the server again in Lix 2.96, and `fetchTree` fails for empty files in
+  # Nix 2.34.
+  fetchFile =
+    if isLix then
+      { url, name }:
+      builtins.path {
+        inherit name;
+        path =
+          (builtins.fetchTree {
+            type = "file";
+            inherit url;
+          }).outPath;
+        recursive = false;
+      }
+    else
+      builtins.fetchurl; # nib: ignore[unpinned-fetch]
+
   sourceOf = source: {
     path = source.outPath;
     hash = source.narHash;
@@ -30,16 +49,12 @@ in
       }
     )
   );
-  fetchurl = rec {
-    path = builtins.fetchurl { # nib: ignore[unpinned-fetch]
+  fetchurl = {
+    path = fetchFile {
       inherit (arguments) url;
       name = fileName arguments.url;
     };
-    hash = builtins.convertHash {
-      hash = builtins.hashFile "sha256" path;
-      hashAlgo = "sha256";
-      toHashFormat = "sri";
-    };
+    hash = null;
     date = null;
   };
 }

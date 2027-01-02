@@ -37,6 +37,10 @@ pub(crate) fn hash_file(file: &Path) -> Result<String, String> {
     hash(file, &["--flat", "--base16"]).map(|hash| format!("sha256:{hash}"))
 }
 
+pub(crate) fn hash_download(file: &Path) -> Result<String, String> {
+    hash(file, &["--flat", "--sri"])
+}
+
 pub(crate) fn hash_folder(folder: &Path) -> Result<String, String> {
     hash(folder, &["--sri"])
 }

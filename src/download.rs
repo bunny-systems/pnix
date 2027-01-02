@@ -11,11 +11,18 @@ const DOWNLOAD_NIX: &str = include_str!("download.nix");
 // Archives without a real date often say 1970 or 1980.
 const YEAR_2000: i64 = 946_684_800;
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Downloaded {
     pub(crate) path: PathBuf,
     pub(crate) hash: String,
     pub(crate) date: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct FromNix {
+    path: PathBuf,
+    hash: Option<String>,
+    date: Option<i64>,
 }
 
 pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> {
@@ -29,7 +36,8 @@ pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> 
         DOWNLOAD_NIX,
         &[("fetcher", fetcher_text.as_ref())],
         &[
-            ("experimental-features", "fetch-tree"),
+            // Lix only has `fetchTree` together with flakes.
+            ("experimental-features", "fetch-tree flakes"),
             ("tarball-ttl", "0"),
         ],
     )
@@ -38,12 +46,17 @@ pub(crate) fn download(fetcher: &Fetcher) -> Result<Option<Downloaded>, String> 
         return Err(reason);
     }
 
-    let mut downloaded: Downloaded = serde_json::from_str(&text)
+    let FromNix { path, hash, date } = serde_json::from_str(&text)
         .map_err(|error| format!("could not read the answer from Nix: {error}"))?;
-    downloaded.date = downloaded
-        .date
-        .filter(|date| *date >= YEAR_2000 && !is_zip(fetcher));
-    Ok(Some(downloaded))
+    let hash = match hash {
+        Some(hash) => hash,
+        None => nix::hash_download(&path)?,
+    };
+    Ok(Some(Downloaded {
+        path,
+        hash,
+        date: date.filter(|date| *date >= YEAR_2000 && !is_zip(fetcher)),
+    }))
 }
 
 // Nix then uses the file from the last time, without an error.
@@ -181,6 +194,6 @@ mod tests {
 
         fs::remove_file(&file).unwrap();
         let error = download(&fetcher).unwrap_err();
-        assert!(error.starts_with("unable to download"), "{error}");
+        assert!(error.contains("fix.diff"), "{error}");
     }
 }

@@ -1,7 +1,7 @@
 # Get started
 
 This guide sets up pnix in a project and pins nixpkgs. You need Nix 2.19 or
-newer.
+newer, or Lix 2.95 or newer.
 
 ## 1. Add the Nix files
 
